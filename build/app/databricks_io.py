@@ -6,7 +6,9 @@ app's service principal; locally it falls back to the `gmg-sso` CLI profile.
 """
 from __future__ import annotations
 
+import functools
 import os
+import threading
 import time
 from datetime import datetime, timezone
 import pandas as pd
@@ -48,11 +50,47 @@ PIPELINE = [
 _IN_APP = bool(os.environ.get("DATABRICKS_APP_NAME"))
 
 
+@functools.lru_cache(maxsize=1)
 def get_client() -> WorkspaceClient:
     # Deployed app: default auth (service principal). Local: named profile.
     if os.environ.get("DATABRICKS_HOST") or os.environ.get("DATABRICKS_CLIENT_ID"):
         return WorkspaceClient()
     return WorkspaceClient(profile=PROFILE)
+
+
+_tl = threading.local()     # viewer token handed to worker threads (par / background warm-up)
+
+
+def viewer_token() -> str | None:
+    t = getattr(_tl, "token", None)
+    if t:
+        return t
+    try:
+        import streamlit as st
+        return st.context.headers.get("x-forwarded-access-token")
+    except Exception:
+        return None
+
+
+def par(*calls) -> list:
+    """Run independent calls side by side; each warehouse query is a ~1-2s round trip, so a page's 5-10 reads
+    finish in the time of the slowest. calls: (fn, *args) tuples. Threads carry the Streamlit script context so
+    the viewer's forwarded token (st.context) and st.cache_data work inside them."""
+    from concurrent.futures import ThreadPoolExecutor
+    tok = viewer_token() if _IN_APP else None
+    try:
+        from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
+        ctx = get_script_run_ctx()
+    except Exception:
+        ctx = None
+
+    def go(c):
+        if ctx is not None:
+            add_script_run_ctx(threading.current_thread(), ctx)
+        _tl.token = tok
+        return c[0](*c[1:])
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        return list(ex.map(go, calls))
 
 
 def run_sql(sql: str) -> pd.DataFrame:
@@ -69,7 +107,7 @@ def _run_sql_obo(sql: str) -> pd.DataFrame:
     import streamlit as st
     from databricks.sdk.core import Config
 
-    token = st.context.headers.get("x-forwarded-access-token")
+    token = viewer_token()
     if not token:
         raise RuntimeError("No user token forwarded by the platform. Sign out and reopen the app, "
                            "then accept the consent screen requesting SQL access.")
@@ -872,6 +910,11 @@ def current_user() -> str:
                     or h.get("X-Forwarded-Preferred-Username") or "app-user")
         except Exception:
             return "app-user"
+    return _cli_user()
+
+
+@functools.lru_cache(maxsize=1)
+def _cli_user() -> str:
     try:
         return get_client().current_user.me().user_name
     except Exception:
@@ -961,7 +1004,9 @@ def load_replenishment() -> pd.DataFrame:
 def load_atp_info() -> dict:
     """ATP freshness stamp (snapshot date used + when that snapshot was loaded upstream) for the UI."""
     try:
-        df = run_sql(f"SELECT atp_snapshot_date, atp_updated_at, as_of_date FROM {FQ}.atp_snapshot_info")
+        df = run_sql(f"""SELECT a.atp_snapshot_date, a.atp_updated_at, a.as_of_date,
+                               (SELECT MAX(computed_at) FROM {FQ}.run_stats) AS engine_refreshed_at
+                        FROM {FQ}.atp_snapshot_info a""")
         return df.iloc[0].to_dict() if not df.empty else {}
     except Exception:
         return {}
@@ -1094,6 +1139,16 @@ def load_held_full(country=None, reason=None, article=None, brand=None, run_id=N
                         "ORDER BY h.inventory_cost_aed DESC, h.country, h.donor_store, h.parent_article, h.article")
 
 
+@functools.lru_cache(maxsize=32)
+def _has_col(table_sql: str, col: str) -> bool:
+    """True when the table (or history subquery) has the column — new engine columns (e.g. dc_available, validation
+    point 7) are absent until the engine version that writes them has run, so callers fall back to NULL."""
+    try:
+        return col in set(run_sql(f"SELECT * FROM {table_sql} x LIMIT 0").columns)
+    except Exception:
+        return False
+
+
 # ---- combined single-file export (move + held + no-move), same detail as the tabs ----
 # brand from the article master RF_BNDID (a distinct lookup, joined per article); placed after gender.
 _BRAND_SUB = ("(SELECT MATERIAL AS art, MAX(`RF_BNDID`) AS brand "
@@ -1108,7 +1163,7 @@ SELECT r.country, r.business_category AS category, r.gender, b.brand, r.division
   r.reason, r.receiver_store, r.receiver_store_name, r.receiver_available_sizes, r.receiver_available_sizes_post_move, r.receiver_size_status_post_move,
   CAST(r.receiver_ros AS DOUBLE) receiver_ros, CAST(r.receiver_parent_ros AS DOUBLE) receiver_parent_ros,
   CAST(r.receiver_cover_days AS DOUBLE) receiver_cover_days, CAST(r.receiver_stock AS INT) receiver_stock,
-  CAST(r.receiver_intransit AS INT) receiver_intransit, r.receiver_apo,
+  CAST(r.receiver_intransit AS INT) receiver_intransit, r.receiver_apo, {DCA} dc_available,
   CAST(r.recommended_qty AS INT) qty,
   CAST(r.donor_cover_post_move AS DOUBLE) donor_cover_post, CAST(r.receiver_cover_post_move AS DOUBLE) receiver_cover_post,
   CAST(r.inventory_cost_aed AS DOUBLE) inventory_cost_aed,
@@ -1122,7 +1177,7 @@ SELECT h.country, h.business_category, h.gender, b.brand, h.division, CAST(NULL 
   CAST(h.intransit_qty AS INT), h.apo_key,
   h.held_reason, h.would_be_receiver, h.would_be_receiver_name, CAST(NULL AS STRING), CAST(NULL AS STRING), CAST(NULL AS STRING),
   CAST(h.would_be_receiver_ros AS DOUBLE), CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE), CAST(NULL AS INT),
-  CAST(NULL AS INT), CAST(NULL AS STRING),
+  CAST(NULL AS INT), CAST(NULL AS STRING), CAST(NULL AS INT),
   CAST(h.indicative_qty AS INT), CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE),
   CAST(h.inventory_cost_aed AS DOUBLE), CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE), CAST(NULL AS STRING), 'held'
 FROM {HELD} h LEFT JOIN {BR} b ON h.article=b.art
@@ -1134,7 +1189,7 @@ SELECT n.country, n.business_category, n.gender, b.brand, n.division, CAST(NULL 
   CAST(n.intransit_qty AS INT), n.apo_key,
   n.not_moved_reason, CAST(NULL AS STRING), CAST(NULL AS STRING), CAST(NULL AS STRING), CAST(NULL AS STRING), CAST(NULL AS STRING),
   CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE), CAST(NULL AS INT),
-  CAST(NULL AS INT), CAST(NULL AS STRING),
+  CAST(NULL AS INT), CAST(NULL AS STRING), CAST(NULL AS INT),
   CAST(NULL AS INT), CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE),
   CAST(n.inventory_cost_aed AS DOUBLE), CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE), CAST(NULL AS STRING), 'dont move'
 FROM {NM} n LEFT JOIN {BR} b ON n.article=b.art
@@ -1156,8 +1211,10 @@ def load_combined_export(country=None, action=None, category=None, brand=None, s
 def _combined_export_sql(country=None, action=None, category=None, brand=None, search=None, limit=None, run_id=None) -> str:
     """Build the combined (move+held+dont move) export SQL, shared by the DataFrame and streamed-gz paths."""
     def esc(s): return str(s).replace("'", "''")
-    body = _COMBINED_SQL.format(REC=_src('recommendations', run_id), HELD=_src('held', run_id),
-                                NM=_src('not_moved', run_id), BR=_BRAND_SUB).strip()
+    rec = _src('recommendations', run_id)
+    dca = "CAST(r.dc_available AS INT)" if _has_col(rec, "dc_available") else "CAST(NULL AS INT)"
+    body = _COMBINED_SQL.format(REC=rec, HELD=_src('held', run_id),
+                                NM=_src('not_moved', run_id), BR=_BRAND_SUB, DCA=dca).strip()
     outer = f"SELECT * FROM ({body}) x"
     def flt(col, val, all_tok):   # scalar (legacy) or list (multi-select; empty list = all)
         vals = [v for v in (val if isinstance(val, (list, tuple, set)) else [val]) if v and v != all_tok]

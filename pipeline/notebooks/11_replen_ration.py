@@ -19,14 +19,22 @@
 CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALOG}.{SCHEMA}"
 rp = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_replen_params").collect()}
 MAX_LINE = int(rp.get("MAX_LINE_QTY", "24"))
-print(f"MAX_LINE_QTY={MAX_LINE}")
+# R-20 (business 8 Dec, week 2): when the UAE hub holds DC_SENDS_ABOVE_UNITS or fewer of a size, outstation doors
+# (non-UAE) are served from the hub first; UAE stores take what is left (they look to store-to-store moves first).
+BR = ({r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_business_rules").collect()}
+      if spark.catalog.tableExists(f"{FQ}.cfg_business_rules") else {})
+RULES_ON = (BR.get("BUSINESS_RULES_ON", "N").strip().upper() == "Y")
+DC_SENDS = int(BR.get("DC_SENDS_ABOVE_UNITS", "50"))
+HUB_FIRST = (f"CASE WHEN hub_atp <= {DC_SENDS} AND country = 'AE' THEN 1 ELSE 0 END, " if RULES_ON else "")
+print(f"MAX_LINE_QTY={MAX_LINE} BUSINESS_RULES_ON={RULES_ON}")
 
 # COMMAND ----------
 # Priority ordering reused by both phases (grade → demand → value-at-risk → store_id).
 PRIO = "grade_rank, demand_rate_day DESC, value_at_risk_aed DESC, store_id"
+PRIO_HUB = HUB_FIRST + PRIO   # hub phase only: outstation first when the hub is thin (R-20)
 spark.sql(f"""
 CREATE OR REPLACE TABLE {FQ}.replen_allocated AS
-WITH elig AS (   -- real need + some reachable DC stock (primary or hub) + not APO-blocked + not moved out <30d
+WITH elig AS (   -- real need + reachable DC stock + not APO-blocked + not moved out <30d + not recommended in last N days
   SELECT d.*,
     (CASE d.store_grade WHEN 'BEACON' THEN 0 WHEN 'JORDAN' THEN 0 WHEN 'A+' THEN 1
        WHEN 'A' THEN 2 WHEN 'B' THEN 3 WHEN 'C' THEN 4 WHEN 'NVS' THEN 5 ELSE 6 END) AS grade_rank,
@@ -34,6 +42,7 @@ WITH elig AS (   -- real need + some reachable DC stock (primary or hub) + not A
   FROM {FQ}.replen_demand d
   LEFT ANTI JOIN {FQ}.apo_block ab ON ab.store_id = d.store_id AND ab.generic_article = d.generic_article
   LEFT ANTI JOIN {FQ}.moveback_block mb ON mb.store_id = d.store_id AND mb.article_code = d.article_code  -- no move-back <30d
+  LEFT ANTI JOIN {FQ}.inprocess_block ip ON ip.store_id = d.store_id AND ip.article_code = d.article_code  -- point 9 interim
   WHERE d.need_units > 0 AND (d.primary_atp > 0 OR d.hub_atp > 0)
 ),
 -- ===== PHASE 1: exclusive primary pool (KSA=2D22, BAH=3D31), per (country, article) =====
@@ -57,13 +66,13 @@ resid AS (SELECT e.*, COALESCE(p1.alloc_primary, 0) AS alloc_primary,
 p2e  AS (SELECT * FROM resid WHERE hub_atp > 0 AND residual_need > 0),
 p2_1 AS (SELECT *, LEAST(residual_need, GREATEST(display_floor - alloc_primary, 1)) AS d1 FROM p2e),
 p2_1c AS (SELECT *, COALESCE(SUM(d1) OVER (PARTITION BY article_code
-            ORDER BY {PRIO} ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS cum1 FROM p2_1),
+            ORDER BY {PRIO_HUB} ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS cum1 FROM p2_1),
 p2_1a AS (SELECT *, GREATEST(0, LEAST(d1, hub_atp - cum1)) AS a1 FROM p2_1c),
 p2_ps AS (SELECT article_code, MAX(hub_atp) AS dc, SUM(a1) AS used1 FROM p2_1a GROUP BY article_code),
 p2_2 AS (SELECT p2_1a.*, (residual_need - a1) AS d2, (ps.dc - ps.used1) AS supply2
          FROM p2_1a JOIN p2_ps ps USING (article_code)),
 p2_2c AS (SELECT *, COALESCE(SUM(d2) OVER (PARTITION BY article_code
-            ORDER BY {PRIO} ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS cum2 FROM p2_2),
+            ORDER BY {PRIO_HUB} ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS cum2 FROM p2_2),
 p2 AS (SELECT store_id, article_code,
          CAST(FLOOR(a1 + GREATEST(0, LEAST(d2, supply2 - cum2)) + 1e-4) AS INT) AS alloc_hub FROM p2_2c)
 SELECT r.*, COALESCE(p2.alloc_hub, 0) AS alloc_hub,

@@ -1,0 +1,16 @@
+{
+  "name": "nike_new_launch_pipeline_DEV",
+  "description": "New-article launch forecast (21) then opening pack (22) on nike_consolidation_dev. Run when a new season's styles or the Nike catalogue are loaded, or after buyers review look-alikes. No schedule. See new_launch_v2_spec.md.",
+  "format": "MULTI_TASK",
+  "max_concurrent_runs": 1,
+  "queue": {"enabled": true},
+  "parameters": [{"name": "schema", "default": "nike_consolidation_dev"}],
+  "tasks": [
+    {"task_key": "forecast", "run_if": "ALL_SUCCESS", "timeout_seconds": 0,
+     "notebook_task": {"source": "WORKSPACE", "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/21_new_launch_forecast",
+                       "base_parameters": {"schema": "{{job.parameters.schema}}"}}},
+    {"task_key": "pack", "run_if": "ALL_SUCCESS", "timeout_seconds": 0, "depends_on": [{"task_key": "forecast"}],
+     "notebook_task": {"source": "WORKSPACE", "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/22_new_launch_opening_pack",
+                       "base_parameters": {"schema": "{{job.parameters.schema}}"}}}
+  ]
+}

@@ -4,6 +4,108 @@ Running backlog of known shortcuts / deferred work. Newest first.
 
 ---
 
+## TD-15 · Store capacity (options × units) — IMPORTANT (2026-12-07)
+
+**Status:** IMPORTANT · waiting on the capacity file from Chida (per store: option capacity and unit capacity,
+ideally by division / floor zone). Raised in the Mabs meeting ("Store capacity @ options and units").
+- **Why it matters:** no step today knows how much a store can hold. Consolidation, A+ display sizes, DC
+  replenishment and size fill can all push a store past its wall/stockroom space, and the planned min/max
+  (see `MinMax_and_Lifecycle_Proposal.md`) needs capacity as the upper bound on order-up-to levels.
+- **When the file lands:** load to `cfg_store_capacity` (store, division, max_options, max_units, as_of); compute
+  current options / units per store × division from `effective_stock` + in-transit; cap receiver need in 03 (IBT)
+  and 10/11 (DC) at the remaining headroom; when capacity binds, prefer the highest expected-sales lines (marginal
+  allocation) instead of grade order. Add headroom columns to the app and export.
+- **Questions to settle with the file:** options = styles or style × colour? Do units include stockroom? Separate
+  limits for footwear walls vs apparel floor? How often does capacity change (refits, seasonal floor sets)?
+
+## TD-14 · Business clarification items — 30 Nov validation (Ajwath, Toufail, Sonam) (2026-12-07)
+
+**Status:** BUSINESS CLARIFICATION — engine fixes 1–5 from this validation are built in dev (2026-12-06: A+ display
+sizes need a style sale; style ROS counts sold-out sizes; one role per store × style; SAP season; wider review
+flags). The items below need a decision, a definition or examples from business before anything is built.
+
+| # | Item | What we found | What we need from business |
+|---|---|---|---|
+| 1 | **Full-size definition** (1062 not given 9.5 / 11 from the WH) | Full size today = **more than** `threshold` key sizes on hand (e.g. men's laced 8–12: threshold 5, so 6+ of 9). 1062 held 7 → counted full, no fill | Should full size mean the **complete core run (no gaps)**? For all grades or A+/A only? Costs more DC units + moves |
+| 2 | **YA / KIDS logic** (4,765 qty marked "No logic set") | Kids run on the generic rules; not reviewed by business | Kids / unisex size rules (point 12). Meanwhile: **hide KIDS from the output** until rules exist? |
+| 3 | **"Higher ROS store gives to lower"** (Toufail, Football) | 470 lines (6%) where the giver sells the *style* faster; on most, the receiver sold that *exact size* and is out of it while the giver sold none of it — correct size balancing. Now flagged "Giver sells the style faster" for review | Agree the rule: judge at **size** level (current) or **style** level (business view)? |
+| 4 | **In-process stock ignored** (Beacon kids football "32 / 48 qty in process") | In-transit at Beacon was 0 on 29 Nov; 3–6 units/size appeared 1–7 Dec — open STOs SAP does not expose until goods issue | **Escalate access to the STO feed** (TD-8, `sap_sto_detail`), or allocators approve / send in the app so the 2-day in-process block works |
+| 5 | **"No triggering IBT"** on NKIB3083 Initiator (35 lines) | Selling style (1.9/day network); each line: receiver sold that size and is out, giver sold 0 of it, DC has none of those sizes | What was meant — don't move this style, or too many 1-unit transfers (→ minimum qty per route)? |
+| 6 | **"We have stock but not refilling"** (NKDD8959) | DC holds 4,327 units of the style but not the sizes that moved store-to-store; stores hold 15–74 units each | Which store × size was expected to be refilled? |
+| 7 | **"Sales showing but no IBT / DC transfer"** (Ajwath NSW, Sonam Run & Train) + "IBT for X SKUs not completed — reason to be checked" | No examples given. Every unmoved line already carries a reason in `not_moved` / `replen_not_replenished` | Store + SKU examples. **On us:** share the trigger definitions (Ajwath: "definition to be shared by Chida") and add a "why not moved" lookup in the app / export |
+| 8 | **Zero sellers > 14 days in store → move within region** | New rule; IBT today is within country, ranked by sales | Region list (e.g. Dubai / Abu Dhabi / Northern Emirates / KSA regions) and whether region overrides country-wide ranking |
+| 9 | **Reserve WH stock for outstations** | The UAE hub fed all six countries in the 30 Nov run (6,000+ units outside the UAE) | Definition of "outstation" (non-UAE countries, or stores outside Dubai?) and the reserve rule (share %, priority, which categories) |
+| 10 | **Old season to NVS** | Return-to-DC review list exists; no NVS transfer rule | Which seasons count as old, which NVS doors receive, and NVS capacity |
+| 11 | **Min/max auto-generated to cut approvals** · **low sell-through / zero-seller flags** | Proposal written: `MinMax_and_Lifecycle_Proposal.md` | Sign-off on service levels, auto-approval rules, sell-through targets per lifecycle |
+| 12 | **Season codes** | Fixed in dev: app / export now show the SAP season (`RF_SEASON`, matches ATP on 100% of Nike SKUs; carry-forward shown as e.g. "Holiday CF 2026") | Confirm the display ("Holiday CF 2026" vs raw "HOCF 2026") |
+
+---
+
+## TD-13 · Deferred items from the Ajaya/Sonam validation (2026-11-25)
+
+**Status:** BUILT in dev 2026-11-26 (all four items below; prod needs sign-off). Points 1, 2, 3, 4, 8, 10, 11 built
+2026-11-25. Still open: point 12 (kids / unisex size rules, needs business input) and the long-term STO feed.
+- **Consolidation qty cap (TD-12):** DONE — `05` caps each whole-run line by a running total per receiver × size
+  (stock + in-transit + kept-branch inbound + earlier donors, slowest donor first) at max(ceil(ros × TARGET), 1).
+- **Point 5, leftovers of cut donors:** DONE — consolidation to one store first (05); what no store takes at a donor
+  of this run left cut on a non-selling style lands in `return_to_dc` (08, review list, archived per run).
+  `RETURN_DC_MAX_PARENT_ROS`. Not scoped to all stores: that lists the whole dead tail (84K lines, AED 18M).
+- **Point 9 interim:** DONE — `inprocess_block` (03): store × article approved / changed / added in the app
+  (`wb_decisions`) or sent to SAP (`wb_sap_sends`) in the previous `INPROCESS_SKIP_DAYS` (default 2) days; anti-joined on
+  every receiver path (03, 05, 08, 11; 12 reason `RECOMMENDED_LAST_RUNS`), counted as in transit in the 08 position,
+  archived per run. Dormant until allocators action lines in the app (both tables empty in prod 2026-11-26).
+  `INPROCESS_SOURCE=ALL_RECOMMENDED` skips every recommended line instead — rejected as default: it blocked 28K
+  store × SKUs in dev and hides unexecuted lines for N days. Long term: access to
+  `sports_redshift_admin_catalog.sap_data.sap_sto_detail` (no USE CATALOG today; freshness unknown) or the TD-8 feed.
+  `prod_mena.gold.omni_sto_report` (e-com, no article/receiving store) and
+  `prod_mena.gold.automatic_replenishment_report` (MRP parameters only) are not usable.
+- **Point 7, app:** DONE — `recommendations.dc_available` (06); app combined table column + IBT detail note.
+- **Code review 2026-11-26, fixed:** 04 pass 2 (fast-donor trim no longer strands receiver need); 02 currency
+  (`exchange_rate` = local per AED → divide; KW/BH/OM AED sales were ~10–12× low); moveback / in-process use earlier days
+  only (same-day reruns no longer self-block); 08 counts in-process as in transit; size fill needs a 28-day sale;
+  APO block always includes the latest snapshot; TD-12 cap tolerance for rounded ROS.
+- **Code review follow-ups, DONE 2026-11-26 (dev):** held reason `In process (approved / sent <2d)` (03
+  `inprocess_recv_block` → 06 Part B); not-moved reason `last unit of a core size`; 06 Part B ranks donors / receivers
+  like 04; `dc_available` = DC stock left after this run's DC transfers + top-ups; APO columns relabelled "(90d)".
+- **Donor-side double-ship: not a risk.** 1,115 executed prod IBT lines (20 Oct–15 Nov): donor ATP drops before or on
+  the day the receiver's in-transit appears in 92% (mode 1 day, often 2–7) — SAP ATP nets the STO / delivery before
+  goods issue. The same gap (stock off donor ATP, not yet in receiver in-transit, up to ~a week) is what point 9 covers.
+- **Currency, DONE 2026-11-26:** 02 divides by `exchange_rate` (local per AED). Bug present from ~4 Aug 2026 (dev runs
+  before that were right). Dev history corrected with `pipeline/dev/backfill_currency_history.py` (121,869 rows; KW/BH/OM
+  price ÷ cost now ~3 throughout). Prod history: same script, dry-run first, run only with the prod deploy.
+- **Return to DC app tab (dev):** allocator approves / keeps lines (`wb_decisions` movement_type `RETURN_TO_DC`, no
+  manager step) and downloads the APO file (store, return-to DC = country tier-1 DC, article, qty).
+
+## TD-12 · IBT consolidation piles several donors onto one receiver size (2026-11-12)
+
+**Status:** Logged — no change made. Engine change (`pipeline/notebooks/05_size_curve.py`), prod needs sign-off.
+- **Where:** the whole-run consolidation branch (`DONOR_ALREADY_CUT` / `RESHAPED_FULL_RUN`) moves each donor's entire
+  giveable run (`FLOOR(donor_can_give)`) to its best receiver. The receiver size gate (stock + in-transit ≤
+  `TARGET_COVER_DAYS` of cover) is checked **per donor line against the receiver's position before any moves**, so
+  several donors can each pass and together overstock the same receiver × size. `08_receiver_guard` judges the joint
+  position only for full-size (key sizes in stock), not quantity.
+- **Example (dev run 20261111T152753Z-8b546f):** NKHF6412-10011 W ZoomX Vaporfly Next% 4, size 9, AE. Three dead
+  NVS donors → receiver 1173 NIKE NFS DOM2 DUBAI: 1153 Al Ghurair Outlet 7, 1180 Dubai Outlet Village 2, 1018 Dubai
+  Outlet Mall 1. Receiver 1 unit at 0.14/day (7 days cover, passes the 14-day gate) → 11 units after = **77 days**.
+- **Fix:** apply the gate cumulatively — running sum of inbound per receiver × article (donors ordered by priority),
+  cap at target cover (+ display allowance); the remainder goes to the next-best receiver or stays at the donor.
+  Measure lines/units affected network-wide on dev first.
+
+## TD-11 · New-article forecast window vs Nike selling window (2026-11-12)
+
+**Status:** Deferred — revisit. Found when loading Nike's SP27 full catalogue export (`nike_full_export_sp27.xlsx` →
+dev `nl_line_sheet`, 10,162 articles; 62% of forecast styles, 69% of opening-pack qty).
+- **Gap:** the new-launch forecast and the opening pack size every style on a 13-week window (13-week P80 buy,
+  3-week pack cover), but the catalogue gives each style its own selling window: intro 1 Jan / 1 Feb / 1 Mar 2027 and
+  exit mostly 31 Mar 2027 (83%; 16% run to 30 Jun). A Jan launch has ~13 weeks, Feb ~8, Mar ~4.
+- **Impact:** demand (and the assumed buy) is overstated for Feb/Mar launches — 518 styles, ~44K pack qty in
+  SP27; also feeds the AED 158.7M opening-pack value in the executive view.
+- **Fix:** cap each style's forecast horizon at its catalogue window (intro → exit), launch week = catalogue intro
+  date (season start where the style is not in the catalogue), and use the window in the demand-led pack (8-week /
+  90% sell-through proposal). Pipeline change (`pipeline/newlaunch/`) — build on dev first, prod needs sign-off.
+- **Also open:** Jordan (729 forecast styles) and Nike Vision are not in the export — ask for the Jordan catalogue;
+  the export has no images.
+
 ## TD-10 · New-article (no history) forecast and opening pack (2026-11-04)
 
 **Status:** v1 BUILT 2026-11-04 for Spring 2027 (`pipeline/newlaunch/`, notebook `newlaunch/21_new_launch_forecast`, one-off submit; tables `nl_forecast`, `nl_forecast_country`, `nl_forecast_weekly`, `nl_analogues`, `nl_backtest`; app tab New launches). 5,851 SP27 styles, 398K units in first 13 weeks. Back-test SP26: ±10% by country, ±12% division × gender, ±16% division × gender × country, style-level 83% (44% within 2×), bias +8%, P80 covers 80%. Open: buyer launch list + dates (dates assumed from last spring), ranging (which stores), images for SP27 not in Akeneo yet (similarity by image not used), opening pack per store/size, schedule the job.
@@ -23,6 +125,7 @@ Running backlog of known shortcuts / deferred work. Newest first.
 - **Image ATTRIBUTES with learned weights (2026-11-05, men's tees):** vision-model tags (fit, pattern, graphic, logo size, style, base colour) added to the look-alike score, weights learned on Mar–Oct 2025 tees and checked on 301 Spring 2026 tees: error 86% → 79%, within 2× 38% → 45%, ranking 0.42 → 0.48, bias +10%. Top weights: sport, silhouette, logo size (21% each), price 12%, name family 8%. Code in `pipeline/newlaunch/image_attributes/`. To productionise: tag all categories (not just tees), learn weights per division, rerun the season.
 - **Productionised 2026-11-05:** `nl_image_tags` (4,768 rows: past men's tees + SP27 deck), `nl_target_images` (325 deck images), engine uses image + attribute weights where validated (APPAREL · MENS · TEES) and the style has an image read, else the attribute fallback; `nl_weights`, analogue score + matched attributes in `nl_analogues`; New launches tab walkthrough (`launch_story.py`). SP27: 88 styles on image + attributes, 5,763 on fallback. Open: tagging runs locally (move to a Databricks job / ai_query), tag other categories + learn their weights, more SP27 decks for images; master `Global_price` is not AED (≈ USD) — confirm currency.
 - **Visual similarity added 2026-11-05:** tag-only look-alikes often did not look alike (IR2969-010: 0.37 CLIP similarity). Added CLIP similarity (`nl_image_embeddings`, weight 20): accuracy holds (80% vs 79% error, within 2× 48% vs 45%), look-alikes 0.69 vs 0.63 alike, bias +19% vs +10% (shown in the app). Styles whose closest look-alikes are < 0.45 alike are flagged low confidence (4 in SP27, incl. IR2969-010). CTO example: NKIU5193-010.
+- **Opening pack built 2026-11-05** (`pipeline/newlaunch/nl_pack.py`, notebook `newlaunch/22_new_launch_opening_pack`, one-off submit; reads the saved launch forecast so it reruns alone; tables `nl_opening_pack` store × size, `nl_pack_country`; walkthrough section 6). Rules: launch stores = full-price Nike stores (no NVS/NFS/outlet, e-com, Converse) selling ≥ 1% of the country's division × gender units (26 wks); store share = that share; sizes = `fc_size_curve` (country, GCC fallback); pack = max(1 per key size, 80% cover of first 3 weeks, NB alpha from `fc_error_bands`); packs ≤ 60% of the buy (key sizes first, breadth before depth, best grades first), 40% kept at DC; stores limited to what the buy can dress with a full key-size run. Review flags in `nl_pack_country.review`. SP27 with assumed buys: 337K units to 54 stores, 377K kept at DC; 16K of 27K style × country rows not ranged (small-country forecasts < one size run). **Open:** (1) **buy file** → load to `nl_buy` (parent, country, buy_qty); until then buy = 13-week P80 and every view says provisional; order book `sports_analytics_test.gold.order_book_request_v` has the right shape but last ETA Feb 2026 — needs refresh for SP27; (2) launch dates per article; (3) review flags not yet cards in the Daily brief (only meaningful once buys are real) and no sign-off/SAP push for packs (TD-9); (4) parameters (3 weeks, 40% reserve, 1% share) are business calls to confirm; (5) buy by size if the buy file has it.
 - **First step:** back-test on the last 12 months of launches — first 8 weeks from pre-launch information only:
   cluster average vs analogues vs + attributes vs + images (shows the CEO what images add).
 
@@ -268,3 +371,14 @@ but real repeated demand. Expands/sharpens the 63% lever, especially RoS=0 censo
 share is biased low. Structural finding (thin country DCs, UAE=85% of DC stock) is robust regardless.
 
 **Dev artifacts:** `sports_analytics_test.replen_p1_dev.{pda_demand_signal, bt_worklist_T, bt_forward}`.
+
+## TD-16 · Improvements from the 12 Dec business decisions
+
+- **Direct store → NFS for aged stock (R-22 / R-26).** Today stock past its tier's age limit goes to the country DC
+  (APO) and is allocated to NFS from there, as in the business deck. A direct transfer to an NFS in the same country
+  is cheaper and faster; propose once APO volumes are known.
+- **APO weekly volume cap.** Parked by business 12 Dec: quantities shown as they are. Revisit with DC receiving capacity.
+- **Markdown step for zero sellers (R-27).** Other stores → markdown → pull out. Markdown list only until the markdown
+  recommender exists (Release 3).
+- **Accessories capacity.** 55 of 70 stores show accessories above 130%; the capacity file likely counts accessories
+  differently. Rules kept on as instructed; confirm the file's accessories definition.

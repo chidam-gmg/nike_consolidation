@@ -20,5 +20,16 @@ tasks = [jobs.SubmitTask(task_key=t.task_key,
                                                          base_parameters=params if t.task_key == "config" else None),
                          depends_on=[jobs.TaskDependency(task_key=d.task_key) for d in (t.depends_on or [])] or None)
          for t in src.tasks]
+# dev-only steps not in the prod job (week 1, 2026-12-12): business inputs of 8 Dec, measured after effective stock
+DEV_EXTRA = [("business_inputs", "01b_business_inputs", ["effective_stock"]),
+             ("apo", "09_apo", ["receiver_guard"]),
+             ("lm_views", "09b_lm_views", ["apo"])]   # line manager store review tables   # APO after store moves; DC output + score wait for it
+for t in tasks:   # week 2: the pools step reads the business-input tables (capacity), so it waits for them
+    if t.task_key == "pools":
+        t.depends_on = (t.depends_on or []) + [jobs.TaskDependency(task_key="business_inputs")]
+    if t.task_key in ("replen_output", "score"):
+        t.depends_on = (t.depends_on or []) + [jobs.TaskDependency(task_key="apo")]
+tasks += [jobs.SubmitTask(task_key=k, notebook_task=jobs.NotebookTask(notebook_path=f"{NB_DEV}/{nb}"),
+                          depends_on=[jobs.TaskDependency(task_key=d) for d in deps]) for k, nb, deps in DEV_EXTRA]
 run = w.jobs.submit(run_name=f"nike_consolidation_DEV {rid}", tasks=tasks)
 print(run.run_id, rid, w.jobs.get_run(run.run_id).run_page_url)

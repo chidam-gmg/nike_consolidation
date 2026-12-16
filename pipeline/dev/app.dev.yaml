@@ -15,3 +15,30 @@ env:
     value: "01f1d371857d11438cd5701cb35f9a2c"
   - name: NIKE_SCHEMA
     value: "nike_consolidation_dev"
+  # GMG Brand Book V6 dark theme for the dev app only (env overrides .streamlit/config.toml; prod keeps its light theme)
+  - name: STREAMLIT_THEME_BASE
+    value: "dark"
+  - name: STREAMLIT_THEME_PRIMARY_COLOR
+    value: "#B15940"
+  - name: STREAMLIT_THEME_BACKGROUND_COLOR
+    value: "#20274C"
+  - name: STREAMLIT_THEME_SECONDARY_BACKGROUND_COLOR
+    value: "#2C3460"
+  - name: STREAMLIT_THEME_TEXT_COLOR
+    value: "#FFFFFF"
+  - name: STREAMLIT_THEME_BORDER_COLOR
+    value: "#465082"
+  - name: STREAMLIT_THEME_LINK_COLOR
+    value: "#F4CAA6"
+  - name: STREAMLIT_THEME_BUTTON_RADIUS
+    value: "full"
+  - name: STREAMLIT_THEME_BASE_RADIUS
+    value: "0.75rem"
+  - name: STREAMLIT_THEME_SHOW_WIDGET_BORDER
+    value: "true"
+  - name: STREAMLIT_THEME_SIDEBAR_BACKGROUND_COLOR
+    value: "#20274C"
+  - name: STREAMLIT_THEME_SIDEBAR_SECONDARY_BACKGROUND_COLOR
+    value: "#2C3460"
+  - name: STREAMLIT_THEME_DATAFRAME_HEADER_BACKGROUND_COLOR
+    value: "#2C3460"

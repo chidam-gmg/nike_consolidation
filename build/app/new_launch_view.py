@@ -24,8 +24,15 @@ def _styles() -> pd.DataFrame:
                                  CASE WHEN i.url IS NOT NULL THEN 'Akeneo' WHEN t.image_data_uri IS NOT NULL THEN t.source END img_source
                           FROM {dbio.FQ}.nl_forecast f LEFT JOIN {dbio.FQ}.dim_product_image i USING (parent)
                           LEFT JOIN {dbio.FQ}.nl_target_images t USING (parent)""")
-    for c in ("units_13w", "units_p80", "rrp", "siblings", "est_a", "est_b", "est_c", "look_similarity"):
-        df[c] = pd.to_numeric(df[c], errors="coerce")
+    for c in ("units_13w", "units_p80", "rrp", "siblings", "est_a", "est_b", "est_c", "look_similarity", "units_window",
+              "units_window_p80", "window_weeks", "look_scale"):
+        if c in df:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+    for c, v in (("season", "SPRG 2027"), ("history_class", None), ("launch_source", None)):   # v1 tables lack these
+        if c not in df:
+            df[c] = v
+    if "units_window" not in df:
+        df["units_window"], df["window_weeks"] = df["units_13w"], 13
     return df
 
 
@@ -46,8 +53,8 @@ def _detail(parent: str):
     p = str(parent).replace("'", "''")
     wk = dbio.run_sql(f"SELECT week_start, units_p50, units_p80 FROM {dbio.FQ}.nl_forecast_weekly WHERE parent = '{p}' ORDER BY week_start")
     cc = dbio.run_sql(f"SELECT country, units_13w FROM {dbio.FQ}.nl_forecast_country WHERE parent = '{p}' ORDER BY units_13w DESC")
-    an = dbio.run_sql(f"""SELECT a.kind, a.analogue, a.analogue_name, a.analogue_units_13w, a.analogue_first_sale, a.score, a.matched, a.look,
-                                 i.url img, i.colour FROM {dbio.FQ}.nl_analogues a
+    an = dbio.run_sql(f"""SELECT a.rank, a.kind, a.analogue, a.analogue_name, a.analogue_units_13w, a.analogue_first_sale, a.score,
+                                 a.matched, a.look, i.url img, i.colour FROM {dbio.FQ}.nl_analogues a
                           LEFT JOIN {dbio.FQ}.dim_product_image i ON i.parent = a.analogue WHERE a.parent = '{p}' ORDER BY a.rank""")
     for c in ("analogue_units_13w", "score", "look"):
         an[c] = pd.to_numeric(an[c], errors="coerce")
@@ -87,6 +94,67 @@ def _weights() -> pd.DataFrame:
     return w
 
 
+def _lit(x) -> str:
+    return "NULL" if x is None or (isinstance(x, float) and x != x) else "'" + str(x).replace("'", "''") + "'"
+
+
+def _reviews(parent: str) -> pd.DataFrame:
+    """Latest buyer decision per look-alike of one style (empty when nobody has reviewed it)."""
+    try:
+        return dbio.run_sql(f"""SELECT analogue, decision, reason, decided_by, decided_at FROM (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY analogue ORDER BY decided_at DESC) rn
+            FROM {dbio.FQ}.nl_analogue_review WHERE parent = {_lit(parent)}) WHERE rn = 1""")
+    except Exception:
+        return pd.DataFrame(columns=["analogue", "decision", "reason", "decided_by", "decided_at"])
+
+
+def _save_reviews(run_id: str, parent: str, rows: pd.DataFrame, user: str) -> int:
+    """Append one decision row per changed look-alike (history kept; the forecast reads the latest per analogue)."""
+    if rows.empty:
+        return 0
+    vals = ", ".join(f"({_lit(run_id)}, {_lit(parent)}, {_lit(r.analogue)}, {_lit(r.decision)}, {_lit(r.reason)}, "
+                     f"{_lit(user)}, current_timestamp())" for r in rows.itertuples())
+    dbio.run_sql(f"INSERT INTO {dbio.FQ}.nl_analogue_review VALUES {vals}")
+    return len(rows)
+
+
+def _review_panel(r: pd.Series, an: pd.DataFrame):
+    """Buyer keeps or rejects each look-alike; rejected ones are left out at the next forecast run."""
+    st.markdown("##### Review the look-alikes")
+    st.caption("Untick a past launch that is not a fair comparison (different product, different price point, a one-off). "
+               "Rejected look-alikes are left out the next time the launch forecast runs, and each decision is kept "
+               "to improve the matching.")
+    look = an[an["kind"] == "look-alike"].copy()
+    if look.empty:
+        st.caption("This style borrows only from earlier colourways of the same model; nothing to review.")
+        return
+    prev = _reviews(r["parent"]).set_index("analogue")
+    look["Keep"] = ~look["analogue"].map(prev["decision"] if len(prev) else {}).eq("reject")
+    look["Reason"] = look["analogue"].map(prev["reason"] if len(prev) else {}).fillna("")
+    ed = st.data_editor(
+        pd.DataFrame({"Image": look["img"], "Keep": look["Keep"], "Style": look["analogue"],
+                      "Name": look["analogue_name"].map(_label), "Units (13 wks)": look["analogue_units_13w"].round(0),
+                      "Launched": look["analogue_first_sale"], "Score": look["score"].round(1),
+                      "Matched on": look["matched"], "Reason": look["Reason"]}),
+        hide_index=True, use_container_width=True, key=f"nl_rev_{r['parent']}",
+        disabled=["Image", "Style", "Name", "Units (13 wks)", "Launched", "Score", "Matched on"],
+        column_config={"Image": st.column_config.ImageColumn(width="small"),
+                       "Keep": st.column_config.CheckboxColumn(help="Untick to leave this launch out of the forecast"),
+                       "Reason": st.column_config.TextColumn(help="Optional: why it is not a fair comparison")})
+    was = dict(zip(look["analogue"], look["Keep"]))
+    why = dict(zip(look["analogue"], look["Reason"]))
+    ch = ed[(ed["Keep"] != ed["Style"].map(was)) | (ed["Reason"].fillna("") != ed["Style"].map(why))]
+    kept = int(ed["Keep"].sum())
+    st.caption(f"{kept} of {len(ed)} look-alikes kept" + (f" · {len(ch)} unsaved change(s)" if len(ch) else ""))
+    if kept < 5:
+        st.warning("Fewer than 5 look-alikes kept: the forecast for this style will lean on the category average.")
+    if st.button("Save review", key=f"nl_rev_save_{r['parent']}", disabled=ch.empty, type="primary"):
+        rows = pd.DataFrame({"analogue": ch["Style"], "decision": ch["Keep"].map({True: "keep", False: "reject"}),
+                             "reason": ch["Reason"].replace("", None)})
+        n = _save_reviews(str(r.get("run_id") or ""), r["parent"], rows, dbio.current_user())
+        st.success(f"Saved {n} decision(s). They apply at the next launch forecast run.")
+
+
 def _analogue_card(x) -> str:
     img = f'<img src="{html.escape(x.img)}" alt="">' if isinstance(x.img, str) and x.img else ""
     return (f'<div class="nl-a">{img}<span class="nl-kind">{html.escape(x.kind)}</span>'
@@ -112,18 +180,22 @@ def render(theme: str):
     if s.empty:
         st.info("No launch forecast yet.")
         return
-    btd = {r["level"]: r for _, r in bt.iterrows()}
-    season = str(bt["season"].iloc[0]).replace("SPRG", "Spring") if len(bt) else ""
-    nxt = "Spring " + str(int(season.split()[-1]) + 1) if season else "the next season"
-    lw = pd.to_datetime(s["launch_week"]).min()
+    NAMES = {"SPRG": "Spring", "SUMR": "Summer", "FALL": "Fall", "HOLI": "Holiday"}
+    nice = lambda x: " ".join(NAMES.get(w, w) for w in str(x).split())
+    bt1 = bt[bt["level"] == "style"] if "level" in bt else bt
+    btd = {r["level"]: r for _, r in bt[bt["season"] == bt1["season"].iloc[0]].iterrows()} if len(bt1) else {}
+    season = nice(bt1["season"].iloc[0]) if len(bt1) else ""
+    nxt = " · ".join(nice(x) for x in s["season"].dropna().unique())
+    cat_n = int(s["launch_source"].eq("Nike catalogue intro date").sum())
     a_n = int((s["tier"].str.startswith("A")).sum())
     ctry = btd.get("country", {})
     st.markdown(f"""<div class="bf-eyebrow">New launches · {nxt} · Nike · styles with no sales history</div>
       <div class="bf-h1">{len(s):,} new styles, {s['units_13w'].sum() / 1000:,.0f}K units in their first 13 weeks.</div>
       <p class="bf-lede">Each new style borrows from the closest styles that launched before: earlier colourways of the same model
-      where they exist ({a_n:,} styles), otherwise the 10 past launches most like it by category, sport, silhouette, life cycle,
-      colour and price. Launches are assumed from the week of {lw:%d %b %Y}, as last spring; buyer dates replace this when
-      they arrive.</p>
+      where they exist ({a_n:,} styles), and the 20 past launches most like it by category, sport, silhouette, life cycle,
+      colour and price (averaged without the highest and lowest). Launch dates come from Nike's catalogue for {cat_n:,} styles
+      and the forecast stops at the catalogue exit date; the rest launch when last year's same season did. Buyers can reject
+      look-alikes in the walkthrough below.</p>
       <div class="bf-figs">
         <div class="bf-fig"><div class="l">New styles</div><div class="v">{len(s):,}</div><div class="s">{s['model'].nunique():,} models</div></div>
         <div class="bf-fig"><div class="l">Forecast · 13 weeks</div><div class="v">{s['units_13w'].sum() / 1000:,.0f}K</div>
@@ -148,6 +220,11 @@ def render(theme: str):
         st.bar_chart(c2.set_index("Country")["units"], height=300, horizontal=True)
 
     st.markdown("##### Styles")
+    f0 = st.columns([1, 1, 3])
+    sea = f0[0].multiselect("Season", sorted(s["season"].dropna().unique()), key="nl_sea", placeholder="All seasons",
+                            label_visibility="collapsed")
+    hcl = f0[1].multiselect("History", sorted(s["history_class"].dropna().unique()), key="nl_hcl",
+                            placeholder="New model or colourway", label_visibility="collapsed")
     f = st.columns([1, 1, 1, 1.2, 2])
     div = f[0].multiselect("Division", sorted(s["division"].dropna().unique()), key="nl_div", placeholder="All divisions",
                            label_visibility="collapsed")
@@ -160,16 +237,18 @@ def render(theme: str):
     q = f[4].text_input("Search", key="nl_q", placeholder="Search name or style code — e.g. Air Jordan, Calm Slide",
                         label_visibility="collapsed")
     v = s
-    for col, sel in (("division", div), ("gender", gen), ("sport", spt), ("tier", tier)):
+    for col, sel in (("season", sea), ("history_class", hcl), ("division", div), ("gender", gen), ("sport", spt), ("tier", tier)):
         if sel:
             v = v[v[col].isin(sel)]
     if q.strip():
         v = v[(v["name"].fillna("") + " " + v["parent"]).str.upper().str.contains(q.strip().upper(), regex=False)]
     v = v.sort_values("units_13w", ascending=False)
-    tab = pd.DataFrame({"Image": v["img"], "Style": v["parent"], "Name": v["name"].map(_label), "Division": v["division"],
+    tab = pd.DataFrame({"Image": v["img"], "Season": v["season"].map(nice), "History": v["history_class"],
+                        "Style": v["parent"], "Name": v["name"].map(_label), "Division": v["division"],
                         "Category": v["ah2"], "Gender": v["gender"], "Colour": v["colour_family"],
                         "Global price": v["rrp"].round(0), "Launch week": v["launch_week"],
-                        "Forecast (13 wks)": v["units_13w"].round(0), "High case": v["units_p80"].round(0),
+                        "Forecast (13 wks)": v["units_13w"].round(0), "Selling window (wks)": v["window_weeks"],
+                        "Forecast in window": v["units_window"].round(0), "High case": v["units_p80"].round(0),
                         "Based on": v["tier"], "Method": v["method"], "Confidence": v.get("confidence")})
     if v["img"].notna().mean() < 0.2:          # most new-season styles have no image in Akeneo yet
         tab = tab.drop(columns="Image")
@@ -197,13 +276,15 @@ def render(theme: str):
     launch_story.render(r.to_dict(), r["img"] if isinstance(r["img"], str) else None,
                         r["img_source"] if isinstance(r.get("img_source"), str) else None, an, ws, cty, wk, bt, mult, theme=theme,
                         pack=_pack(r["parent"]))
+    _review_panel(r, an)
 
-    with st.expander("How accurate is this? Back-test on last spring"):
+    with st.expander("How accurate is this? Back-test on last year's seasons"):
         b = bt.copy()
         for c in ("wape", "bias", "within_2x"):
             b[c] = (pd.to_numeric(b[c], errors="coerce") * 100).round(0)
-        st.dataframe(b.rename(columns={"level": "Level", "groups": "Groups", "wape": "Error %", "bias": "Bias %",
-                                       "within_2x": "Within 2× %"})[["Level", "Groups", "Error %", "Bias %", "Within 2× %"]],
+        b["season"] = b["season"].map(nice)
+        st.dataframe(b.rename(columns={"season": "Season", "level": "Level", "groups": "Groups", "wape": "Error %", "bias": "Bias %",
+                                       "within_2x": "Within 2× %"})[["Season", "Level", "Groups", "Error %", "Bias %", "Within 2× %"]],
                      hide_index=True, use_container_width=True)
         st.caption(f"Each {html.escape(season)} launch was forecast using only what was known a month before the season, then "
                    "compared with what it sold in its first 13 weeks. Single styles are hard to call (under half land within 2× "

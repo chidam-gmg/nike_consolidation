@@ -1,0 +1,73 @@
+Hi team,
+
+Following our discussion, here is what I’d like you to implement on Databricks for the Nike stock movement use case, step by step, with the documentation link for each component. I’ve kept it to what is needed to get an end-to-end flow working first; we can refine afterwards.
+
+
+
+THE TARGET FLOW
+The main flow is a scheduled task every day. Every morning, Genie runs the stock movement logic from the governed Unity Catalog schema, applying your business rules, pre-fills the review CSV in the exact schema SAP expects today, and pushes it to the review app. Planners spend their time in the review app, approving, rejecting and editing lines. Only the approved lines go to SAP.
+
+So the value of the Genie agent in that daily task is:
+
+Surfacing the daily summary and anomalies (what moved, what didn’t, what looks wrong)
+A report on what has been sent to the review app
+(Optional, later) A report on what has automatically been sent to SAP
+A link to the review app in every task output, so the planner is one click away from acting
+
+
+Claude Desktop and Genie One chat sit on top of this for deeper Q&A: “why wasn’t this store moved?”, “what changed versus yesterday?”, “show me the DC lines that were rationed”. That is where Genie’s power comes in, but it is the second step, not the entry point.
+
+STEP 1: BUILD THE FOUR GENIE AGENTS
+Create one agent per topic (pipeline & steps, store consolidation, DC replenishment, merchandising), each scoped to only the tables it needs. This is where the business logic lives:
+
+Table/column descriptions and synonyms so Genie speaks your vocabulary
+Example SQL queries for the recurring patterns (why a store moved, rationing logic, top-ups)
+Short text instructions for the global rules and when Genie must ask a clarifying question
+Benchmarks with 10–15 real planner questions per agent to validate accuracy before opening it up
+Curate an effective Genie Agent (best practices): https://docs.databricks.com/aws/en/genie-agents/best-practices
+Genie Agents concepts: https://docs.databricks.com/aws/en/genie-agents/concepts
+Blog – Designing effective Genie Agents from a single prompt: https://databricks.com/blog/designing-effective-genie-agents-single-prompt
+
+
+STEP 2: LOAD YOUR BUSINESS-RULE DOCUMENTS INTO A VOLUME
+You can now attach Unity Catalog volumes to a Genie agent. Put the rule documents (PDFs, Word, slides: allocation policies, exception rules, store tiers, etc.) into a managed volume, enable content search, and Genie will reason over those files together with the structured tables when answering in Agent mode. Rules that live in documents no longer need to be re-coded as SQL first. This feature is in Beta and a workspace admin needs to enable it from the Previews page.
+
+Analyze files in volumes with a Genie Agent: https://docs.databricks.com/aws/en/genie-agents/volumes
+
+
+STEP 3: CREATE THE SKILL THAT PRODUCES THE SAP-READY CSV
+A Genie One skill is a reusable, shareable set of instructions that Genie loads when relevant (or that users invoke with /name). Build a skill, for example run-nike-stock-movement, that:
+
+Calls the right Genie agents for the recommendations
+Produces the review CSV with exactly the same columns and types as the file your analyst builds today for SAP (line key, article, from/to location, qty, decision, comment…)
+Writes the daily summary: what changed versus the last run, anomalies flagged (negative stock, duplicate line keys, quantities above thresholds), what was sent to the review app, and the link to open itPin the CSV schema in Unity Catalog as a governed view or SQL function so the skill cannot drift from what SAP expects. Publish the skill to the team; it is governed by Unity Gateway and works the same way from a scheduled task, Genie One chat and Claude Desktop.
+Chat in Genie One (skills, scheduled tasks, instructions): https://docs.databricks.com/aws/en/genie-one/chat
+Genie One overview: https://docs.databricks.com/aws/en/genie-ui/genie
+
+
+STEP 4: SCHEDULE THE DAILY TASK
+Set up a Genie One scheduled task that runs the skill every morning (today’s run is 10:30 GST) and shares the output with the planning team. Every run should deliver the four items above: summary and anomalies, what went to the review app, the SAP report once we get there, and the link to the review app. Anyone can still trigger the same skill on demand from Genie One or Claude Desktop when they need a re-run.
+
+STEP 5: BUILD THE REVIEW APP
+This is where planners will live, so it deserves the most attention. A Databricks App opens the pre-filled CSV so planners can approve or reject lines, edit quantities, add or delete rows, see anomalies highlighted and leave comments. Write the decisions to a review_decisions table joined on the line key for full history and traceability. Export produces the final CSV; later the same app pushes approved orders to SAP directly.
+
+Databricks Apps overview: https://docs.databricks.com/en/dev-tools/databricks-apps/
+Get started with Apps: https://docs.databricks.com/en/dev-tools/databricks-apps/get-started.html
+AppKit (TypeScript SDK for apps): https://developers.databricks.com/docs/appkit/v0
+
+
+STEP 6: CONNECT CLAUDE DESKTOP FOR DEEPER Q&A
+Connect Claude Desktop to the Genie One MCP server (system.ai.genie_one_mcp), governed through Unity Gateway. Users sign in with their Databricks account via OAuth, so every question runs with the user’s own Unity Catalog permissions and no data leaves the platform. This gives planners and analysts a place to dig into the “why” behind a line before deciding in the review app. Genie One in the Databricks UI works as a second entry point for the same questions.
+
+Genie One MCP server: https://docs.databricks.com/aws/en/agents/mcp/genie-mcp
+Connect MCPs to AI assistants (Claude Desktop, Claude Code, Cursor): https://docs.databricks.com/aws/en/agents/mcp-tools/connect-clients
+Connect Claude desktop through Unity Gateway: https://docs.databricks.com/aws/en/ai-gateway/coding-agent-claude-desktop
+
+
+TO GET STARTED, PLEASE PREPARE
+
+A sample of the current SAP CSV (column names, types, a few rows) so we can pin the schema
+The business-rule documents to load into the volume
+10–15 real questions planners ask, to use as benchmarks for each agent
+Start build/Curate the blocks (Genie Agents, metric views, skills, and review app with CSV rendering and actionning)
+

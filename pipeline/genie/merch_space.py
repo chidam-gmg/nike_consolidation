@@ -19,7 +19,7 @@ Which run to use:
 merch_store_stock (one row per store x size):
 - status = Move (recommended store-to-store transfer, store -> to_store), Held (would move but a rule held it; to_store is the store it would go to), Keep (stays at the store).
 - units means transfer units for Move, movable units for Held, stock on hand for Keep. Never add units across different statuses unless the user explicitly asks for a total of everything.
-- reason: why it moves (Move), the rule that held it (Held: Size-curve break, Season-freshness, APO, Receiver stays cut-size, Move-back <30d), or why it stays (Keep).
+- reason: why it moves (Move), the rule that held it (Held: Size-curve break, Season-freshness, APO, Receiver stays cut-size, Move-back <30d, In process (approved / sent <2d)), or why it stays (Keep).
 - value_aed is cost value.
 
 merch_dc_replenishment (one row per store x size need):

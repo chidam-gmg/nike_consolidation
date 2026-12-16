@@ -5,12 +5,19 @@
 from __future__ import annotations
 
 # COMMAND ----------
+import os
+dbutils.widgets.text("schema", "nike_consolidation_dev")
+os.environ["NIKE_SCHEMA"] = dbutils.widgets.get("schema")
+
+# COMMAND ----------
 """SQL for the new-article (launch) forecast. Shared by the Databricks notebook and local tests."""
-FQ = "sports_analytics_test.nike_consolidation"
+import os
+# dev until v2 is signed off (new_launch_v2_spec.md); the notebook's "schema" widget sets NIKE_SCHEMA
+FQ = "sports_analytics_test." + os.environ.get("NIKE_SCHEMA", "nike_consolidation_dev")
 PM = "prod_mena.gold.mena_sports_product_master_view"
 SM = "prod_mena.gold.mena_sports_store_master_view"
 SALES = "sap_gmg_datalake.silver.fct_sap_sales_detail_v"
-TARGET_SEASON, TARGET_YEAR = "SPRG", "2027"
+TARGET_FROM_YEAR = 2027           # target = every season from this year on with styles in the master (nl_engine.target_seasons)
 
 _ART = f"""art AS (SELECT MATERIAL art, MAX(RT_CONFMAT) parent FROM {PM} WHERE MATL_CAT = '02' AND MATERIAL LIKE 'NK%' GROUP BY MATERIAL),
 nike AS (SELECT PLANT store, MAX(COUNTRY) country FROM {SM} WHERE PLANTCAT = 'A' AND `/BIC/ZBU` = 'NIKE' AND COUNTRY <> '' GROUP BY PLANT)"""
@@ -29,6 +36,27 @@ SELECT s.parent, s.country, f.first_sale, CAST(floor(datediff(s.d, f.first_sale)
 FROM s JOIN f USING (parent) WHERE s.d < date_add(f.first_sale, 91)
 GROUP BY s.parent, s.country, f.first_sale, CAST(floor(datediff(s.d, f.first_sale) / 7) AS INT)"""
 
+# Weekly availability through each launch window: Nike stores holding any stock of the style on the Wednesday snapshot
+# (ATP history starts 2025-01-20, so earlier launches have none). Used to gross up launch sales after a sell-out.
+LAUNCH_AVAIL = f"""WITH {_ART},
+s AS (SELECT a.parent, s.txn_date d FROM {SALES} s JOIN art a ON a.art = s.variant_article_code JOIN nike n ON n.store = s.site_code
+      WHERE s.distr_channel IN ('10', '20') AND s.txn_date >= DATE'2024-03-01'),
+f AS (SELECT parent, MIN(d) first_sale FROM s GROUP BY parent
+      HAVING MIN(d) >= DATE'2025-01-20' AND MIN(d) <= date_sub(date_trunc('week', current_date()), 7 * 14))
+SELECT f.parent, CAST(floor(datediff(x.c_file_date, f.first_sale) / 7) AS INT) wk, COUNT(DISTINCT x.site_code) stores_in_stock
+FROM sap_gmg_datalake.bronze.atp_detail x JOIN art a ON a.art = x.article_code JOIN f ON f.parent = a.parent
+JOIN nike n ON n.store = x.site_code
+WHERE x.storage_location = 'SL01' AND dayofweek(x.c_file_date) = 4 AND x.atp_qty > 0
+  AND x.c_file_date >= f.first_sale AND x.c_file_date < date_add(f.first_sale, 91)
+GROUP BY 1, 2"""
+
+# Every Nike style that ever sold in a Nike store (no first-sale window): decides carryover / partial / new
+EVER_SOLD = f"""WITH {_ART}
+SELECT a.parent, MIN(s.txn_date) first_sale, MAX(s.txn_date) last_sale, SUM(GREATEST(s.txn_qty, 0)) units
+FROM {SALES} s JOIN art a ON a.art = s.variant_article_code JOIN nike n ON n.store = s.site_code
+WHERE s.distr_channel IN ('10', '20') AND s.txn_date >= DATE'2024-03-01'
+GROUP BY a.parent HAVING SUM(GREATEST(s.txn_qty, 0)) > 0"""
+
 # Attributes for every Nike style (history and the target season)
 ATTRS = f"""SELECT RT_CONFMAT parent, MAX(split(RT_CONFMAT, '-')[0]) model, MAX(get(split(RT_CONFMAT, '-'), 1)) colourway,
        MAX(TRIM(`/BIC/ZRWGH2_T`)) division, MAX(TRIM(CM_CDT3_TXTMD)) ah2, MAX(TRIM(`/BIC/ZCHWGH5`)) gender,
@@ -46,10 +74,18 @@ FROM {FQ}.nl_image_tags"""
 # Image fingerprints (CLIP) for visual similarity in the image + attribute look-alikes
 EMBEDDINGS_SQL = f"""SELECT parent, embedding FROM {FQ}.nl_image_embeddings"""
 
+# Nike catalogue per style (dev: SP27 export, pipeline/dev/load_sp27_catalogue.py): launch date and selling window
+LINE_SHEET = f"SELECT parent, rrp_aed, intro_date, exit_date FROM {FQ}.nl_line_sheet"
+
+# Buyer review of look-alikes (New launches tab): latest decision per style x analogue; rejected ones are left out
+REVIEW = f"""SELECT parent, analogue FROM (
+  SELECT parent, analogue, decision, ROW_NUMBER() OVER (PARTITION BY parent, analogue ORDER BY decided_at DESC) rn
+  FROM {FQ}.nl_analogue_review) WHERE rn = 1 AND decision = 'reject'"""
+
 # ---- Opening pack (22_new_launch_opening_pack): reads the saved launch forecast, so it reruns alone when the buy lands
-PACK_FC = f"SELECT parent, name, division, ah2, gender, units_13w, units_p80, confidence, launch_week FROM {FQ}.nl_forecast"
+PACK_FC = f"SELECT parent, name, division, ah2, gender, units_13w, units_p80, units_window_p80, confidence, launch_week FROM {FQ}.nl_forecast"
 PACK_FC_COUNTRY = f"SELECT parent, country, units_13w FROM {FQ}.nl_forecast_country"
-PACK_WEEKLY = f"SELECT parent, wk, units_p50 FROM {FQ}.nl_forecast_weekly"
+PACK_WEEKLY = f"SELECT parent, wk, units_p50, in_window FROM {FQ}.nl_forecast_weekly"
 PACK_SIZES = f"""SELECT p.RT_CONFMAT parent, p.MATERIAL art, MAX(CASE WHEN TRIM(p.RT_SIZE) = '-' THEN '0.5' ELSE TRIM(p.RT_SIZE) END) size,
        MAX(COALESCE(ak.is_key_size, 0)) key_size
 FROM {PM} p JOIN (SELECT DISTINCT parent FROM {FQ}.nl_forecast) f ON f.parent = p.RT_CONFMAT
@@ -182,15 +218,24 @@ def opening_pack(fc: pd.DataFrame, fc_country: pd.DataFrame, weekly: pd.DataFram
                  buy: pd.DataFrame | None = None) -> dict:
     """Returns lines (store x size pack) and country (buy, packs, DC reserve, stores) for every launch style."""
     num = lambda d, cols: d.assign(**{c: pd.to_numeric(d[c], errors="coerce").fillna(0) for c in cols})
-    fc, fc_country, weekly = num(fc, ["units_13w", "units_p80"]), num(fc_country, ["units_13w"]), num(weekly, ["units_p50"])
-    sty = fc[["parent", "name", "division", "ah2", "gender", "units_13w", "units_p80", "confidence"]].rename(
-        columns={"units_13w": "style_13w", "units_p80": "style_p80"})
-    early = weekly[pd.to_numeric(weekly["wk"]) < COVER_WEEKS].groupby("parent")["units_p50"].sum().rename("style_3w")
+    # selling window (TD-11): the buy and the first weeks' cover stop at the catalogue exit; v1 forecasts have no window
+    if "units_window_p80" not in fc:
+        fc = fc.assign(units_window_p80=fc["units_p80"])
+    if "in_window" not in weekly:
+        weekly = weekly.assign(in_window=True)
+    fc, fc_country, weekly = (num(fc, ["units_13w", "units_p80", "units_window_p80"]), num(fc_country, ["units_13w"]),
+                              num(weekly, ["units_p50"]))
+    fc["units_window_p80"] = fc["units_window_p80"].where(fc["units_window_p80"] > 0, fc["units_p80"])
+    sty = fc[["parent", "name", "division", "ah2", "gender", "units_13w", "units_p80", "units_window_p80", "confidence"]].rename(
+        columns={"units_13w": "style_13w", "units_p80": "style_p80", "units_window_p80": "style_window_p80"})
+    win = weekly["in_window"].astype(str).str.lower().isin(["true", "1"])
+    early = weekly[(pd.to_numeric(weekly["wk"]) < COVER_WEEKS) & win].groupby("parent")["units_p50"].sum().rename("style_3w")
     c = fc_country[["parent", "country", "units_13w"]].merge(sty, on="parent").merge(early.reset_index(), on="parent", how="left")
     c["share_c"] = c["units_13w"] / c["style_13w"].replace(0, np.nan)
     c["units_p80"] = c["style_p80"] * c["share_c"]
     c["demand_3w"] = c["style_3w"].fillna(0) * c["share_c"]
-    c["buy_qty"], c["buy_source"] = np.ceil(c["units_p80"] - 1e-9).astype(int), "Assumed: 13-week P80 (no buy file yet)"
+    c["buy_qty"] = np.ceil(c["style_window_p80"] * c["share_c"] - 1e-9).fillna(0).astype(int)
+    c["buy_source"] = "Assumed: selling-window P80 (no buy file yet)"
     if buy is not None and len(buy):
         b = num(buy, ["buy_qty"]).groupby(["parent", "country"])["buy_qty"].sum().rename("buy_file").reset_index()
         c = c.merge(b, on=["parent", "country"], how="left")

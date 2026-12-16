@@ -19,6 +19,7 @@ import brief
 import brief_view
 import forecast_view
 import new_launch_view
+import plc_view
 import story_view
 
 # DEV preview (separate Databricks app, APP_MODE=dev): read-only — no runs, no config writes, so it can sit on
@@ -262,7 +263,15 @@ def access_message(e) -> str:
 # ---------- palette ----------
 SAPPHIRE, COBALT, SILVER, COPPER = "#20274C", "#2658F2", "#E9EFEF", "#B15940"
 
-st.set_page_config(page_title="Nike Stock Movement Engine", layout="wide", page_icon="⇄")
+st.set_page_config(page_title="Nike Stock Movement Engine", layout="wide", page_icon="⇄", initial_sidebar_state="expanded")
+
+# ---------- role pages (workbench) ----------
+# Allocator / Line manager / Executive get the workbench shell (own sidebar, header, pages); "Engine" continues below
+# with the full analyst app.
+import workbench
+if workbench.current_role() != "Engine":
+    workbench.main(DEV)
+    st.stop()
 
 st.markdown(f"""
 <style>
@@ -318,7 +327,7 @@ st.markdown(
 
 # Dark mode — one switch for the whole page (app chrome + every tab), so nothing renders half light / half dark.
 _tg = st.columns([6, 1], vertical_alignment="center")
-DARK = _tg[1].toggle("Dark mode", key="dark_mode", help="Switch the whole app between GMG light and dark.")
+DARK = _tg[1].toggle("Dark mode", key="dark_mode", value=DEV, help="Switch the whole app between GMG light and dark.")
 if DARK:
     st.markdown("""
 <style>
@@ -361,7 +370,7 @@ if DARK:
   [data-testid="stFileUploaderDropzone"] { background:#111626 !important; }
   [data-testid="stAlertContainer"] { background:#161C30 !important; }
   [data-testid="stAlertContainer"] * { color:#E5E9F4 !important; }
-  [data-testid="stDataFrame"], [data-testid="stTable"] { filter:invert(.92) hue-rotate(180deg); }
+  [data-testid="stDataFrame"], [data-testid="stTable"] { filter:%s; }
   .kpi:not([style*="2658F2"]) { background:#111626 !important; }
   .kpi:not([style*="2658F2"]) .val { color:#E5E9F4 !important; }
   .stApp code { background:#161C30 !important; color:#8FB0FF !important; }
@@ -375,12 +384,8 @@ if DARK:
   [data-testid="stChatInput"] textarea::placeholder { color:#7A84A3 !important; }
   [data-testid="stChatInputSubmitButton"] svg { fill:#8FB0FF !important; color:#8FB0FF !important; }
   [data-testid="stBottom"], [data-testid="stBottom"] > div, [data-testid="stBottomBlockContainer"] { background:#0A0D16 !important; }
-</style>""", unsafe_allow_html=True)
+</style>""" % ("none" if DEV else "invert(.92) hue-rotate(180deg)"), unsafe_allow_html=True)
 THEME = "dark" if DARK else "light"
-
-if DEV:
-    st.warning("DEV PREVIEW on live data — running the engine and config uploads are disabled. Workbench decisions and "
-               "sends are saved to wb_decisions / wb_sap_sends; nothing reaches SAP.")
 
 # ATP freshness stamp — snapshot the run used + when that snapshot was loaded upstream (etl_timetsamp)
 try:
@@ -388,17 +393,13 @@ try:
     if _atp.get("atp_snapshot_date"):
         _upd = human_ts(_atp["atp_updated_at"]) if _atp.get("atp_updated_at") else "—"
         _dmd = f" · demand window through **{_atp['as_of_date']}**" if _atp.get("as_of_date") else ""
-        _tg[0].caption(f"Inventory (ATP) as of **{_atp['atp_snapshot_date']}**{_dmd} · upstream loaded **{_upd}**")
+        _ref = (f"Data refreshed **{human_ts(_atp['engine_refreshed_at'])}** · "
+                if _atp.get("engine_refreshed_at") else "")
+        _tg[0].caption(f"{_ref}Inventory (ATP) as of **{_atp['atp_snapshot_date']}**{_dmd} · upstream loaded **{_upd}**")
 except Exception:
     pass
 
-# ---------- role pages (workbench) ----------
-# Allocator / Line manager / Executive get the workbench pages; "Engine" falls through to the full analyst app below.
-import workbench
-ROLE = workbench.role_picker()
-if ROLE != "Engine":
-    workbench.render(ROLE, THEME, DEV)
-    st.stop()
+workbench.engine_sidebar()      # "View as" switch back to the role pages
 
 # ---------- session ----------
 ss = st.session_state
@@ -1061,8 +1062,10 @@ def _render_monitor(tab):
 
 
 if ss.run_state != "results":
-    _tm, _tb, _tf, _tn, _tc = st.tabs(["Live monitor", "Daily brief", "Forecast & allocation", "New launches",
-                                       "Store consolidation"])
+    _tm, _tb, _tf, _tn, _tc, _tst = st.tabs(["Live monitor", "Daily brief", "Forecast & allocation", "New launches",
+                                             "Store consolidation", "Sell-through"])
+    with _tst:
+        plc_view.render(THEME)
     _render_brief_and_forecast(_tb, _tf, _tn)
     _render_monitor(_tm)
     _cons = _tc
@@ -1148,9 +1151,11 @@ elif ss.run_state == "results":
                 st.warning(f"Could not refresh: {e}")
             st.rerun()
 
-    tab_mon, tab_brief, tab_fc, tab_new, tab_all, tab_replen = st.tabs(
+    tab_mon, tab_brief, tab_fc, tab_new, tab_all, tab_replen, tab_st = st.tabs(
         ["Live monitor", "Daily brief", "Forecast & allocation", "New launches", "Store consolidation",
-         "Replenishment (DC → store)"])
+         "Replenishment (DC → store)", "Sell-through"])
+    with tab_st:
+        plc_view.render(THEME)
 
     _render_brief_and_forecast(tab_brief, tab_fc, tab_new)
     _render_monitor(tab_mon)
@@ -1355,32 +1360,33 @@ elif ss.run_state == "results":
                  "donor_store": "Donor", "donor_store_name": "Donor name", "donor_available_sizes": "Donor sizes",
                  "donor_available_sizes_post_move": "Donor sizes post-move", "donor_size_status_post_move": "Donor full/cut",
                  "donor_ros": "Donor ROS", "donor_parent_ros": "Donor parent ROS", "donor_cover_days": "Donor cover (d)",
-                 "donor_stock": "Donor ATP", "donor_intransit": "Donor in-transit", "donor_apo": "Donor APO",
+                 "donor_stock": "Donor ATP", "donor_intransit": "Donor in-transit", "donor_apo": "Donor APO (90d)",
                  "reason": "Reason", "receiver_store": "Receiver", "receiver_store_name": "Receiver name",
                  "receiver_available_sizes": "Recv sizes", "receiver_available_sizes_post_move": "Recv sizes post-move",
                  "receiver_size_status_post_move": "Recv full/cut",
                  "receiver_ros": "Recv ROS",
                  "receiver_parent_ros": "Recv parent ROS", "receiver_cover_days": "Recv cover (d)",
-                 "receiver_stock": "Recv ATP", "receiver_intransit": "Recv in-transit", "receiver_apo": "Recv APO",
+                 "receiver_stock": "Recv ATP", "receiver_intransit": "Recv in-transit", "receiver_apo": "Recv APO (90d)",
+                 "dc_available": "DC stock (saleable)",
                  "qty": "Proposed transfer qty", "donor_cover_post": "Donor cover post-move (d)",
                  "receiver_cover_post": "Recv cover post-move (d)", "inventory_cost_aed": "Inv. cost (AED)",
                  "uplift": "Est. uplift*", "net_benefit": "Net benefit*", "movement_note": "Why moved",
                  "action": "Action"}
         A_ORDER = ["Country", "Category", "Gender", "Brand", "Division", "Demand", "Parent", "Article", "Generic article name", "Article name",
                    "Size", "Season", "Donor", "Donor name", "Donor sizes", "Donor sizes post-move", "Donor full/cut", "Donor ROS", "Donor parent ROS",
-                   "Donor cover (d)", "Donor ATP", "Donor in-transit", "Donor APO", "Reason", "Receiver",
+                   "Donor cover (d)", "Donor ATP", "Donor in-transit", "Donor APO (90d)", "Reason", "Receiver",
                    "Receiver name", "Recv sizes", "Recv sizes post-move", "Recv full/cut", "Recv ROS", "Recv parent ROS", "Recv cover (d)", "Recv ATP",
-                   "Recv in-transit", "Recv APO", "Proposed transfer qty", "Donor cover post-move (d)",
+                   "Recv in-transit", "Recv APO (90d)", "DC stock (saleable)", "Proposed transfer qty", "Donor cover post-move (d)",
                    "Recv cover post-move (d)", "Inv. cost (AED)", "Est. uplift*", "Net benefit*", "Why moved", "Action"]
         if len(cdf):
             for _c in ("donor_ros", "donor_parent_ros", "donor_cover_days", "donor_stock", "donor_intransit",
                        "receiver_ros", "receiver_parent_ros", "receiver_cover_days", "receiver_stock",
                        "receiver_intransit", "qty", "donor_cover_post", "receiver_cover_post",
-                       "inventory_cost_aed", "uplift", "net_benefit"):
+                       "inventory_cost_aed", "uplift", "net_benefit", "dc_available"):
                 if _c in cdf:
                     cdf[_c] = pd.to_numeric(cdf[_c], errors="coerce")
             cdf["reason"] = cdf["reason"].map({"DEAD": "Dead", "SLOW_MOVING": "Slow-moving"}).fillna(cdf["reason"])
-            cdf = commafy(cdf, ["donor_stock", "donor_intransit", "receiver_stock", "receiver_intransit",
+            cdf = commafy(cdf, ["donor_stock", "donor_intransit", "receiver_stock", "receiver_intransit", "dc_available",
                                 "qty", "inventory_cost_aed", "uplift", "net_benefit"])
             for _c in ("donor_ros", "donor_parent_ros", "donor_cover_days", "receiver_ros", "receiver_parent_ros",
                        "receiver_cover_days", "donor_cover_post", "receiver_cover_post"):
@@ -1402,13 +1408,13 @@ elif ss.run_state == "results":
 - **In-transit** — units on the way to the store (latest snapshot). **Counted for the receiving store** — a receiver's need already nets off stock inbound to it, so the engine won't over-ship.
 - **Generic article name** — parent style name without the size (product master parent row; fallback = article name minus the size).
 - **Article name** — product description (product master TXTMD).
-- **APO** — Y if an APO key is present for that parent at the store (from the ATP table, rolled up from child to parent). The receiver APO reads N by design — APO parents are already excluded from receivers.
+- **APO (90d)** — Y if an APO key was seen for that parent at the store in any ATP snapshot of the last 90 days (rolled up from child to parent; the flag disappears from ATP once the pull-out leaves, so the engine remembers it). The receiver APO reads N by design — APO parents are already excluded from receivers.
 - **Reason** — Dead (no sales) or Slow-moving (cover over threshold).
 - **Proposed transfer qty** — units to move (donor keeps its reserve; receiver filled to target cover).
 - **Cover post-move** — cover after the move: donor (ATP−qty)/ROS, receiver (ATP+qty)/ROS.
 - **Est. uplift\\*** — qty × receiver net sales/unit × **probability to sell at receiver**.
 - **Net benefit\\*** — uplift − movement cost (assumed **AED 5/unit**). *(\\* provisional until real cost & probability-to-sell are confirmed.)*
-- **Season** — the article's Nike season (Jan–Mar Spring, Apr–Jun Summer, Jul–Sep Fall, Oct–Dec Holiday) + year; CORE/YEAR = carried all-year.
+- **Season** — the article's **current** SAP season code + year (`RF_SEASON` + `RT_SEAYR`, same as SAP ATP), e.g. HOCF 2026. SPRG/SUMR/FALL/HOLI = Spring/Summer/Fall/Holiday; xxCF = carried forward into that season; CORE/YEAR = carried all-year.
 
 **The Action column accounts for every store×article line with ATP** (Moved ⊎ Held ⊎ Not moved):
 - **move** — proposed donor→receiver transfers.

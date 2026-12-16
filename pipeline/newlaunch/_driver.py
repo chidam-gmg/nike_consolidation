@@ -16,7 +16,21 @@ try:
     EM = spark.sql(EMBEDDINGS_SQL).toPandas()
 except Exception as e:
     print("no image embeddings:", e); EM = None
-o = run(L, A0, C, TARGET_SEASON, TARGET_YEAR, TG, EM)
+EV = spark.sql(EVER_SOLD).toPandas()
+try:
+    LS = spark.sql(LINE_SHEET).toPandas()
+except Exception as e:                       # no Nike catalogue loaded: launch week + 13 weeks from last year's pattern
+    print("no line sheet:", str(e)[:120]); LS = None
+try:
+    RV = spark.sql(REVIEW).toPandas()
+    EXCLUDE = RV.groupby("parent")["analogue"].agg(set).to_dict()
+except Exception as e:                       # no buyer review yet
+    print("no analogue review:", str(e)[:120]); EXCLUDE = {}
+print("buyer-rejected look-alikes:", sum(len(v) for v in EXCLUDE.values()), "on", len(EXCLUDE), "styles")
+SEASONS_RUN = target_seasons(A0, TARGET_FROM_YEAR)
+print("target seasons:", SEASONS_RUN, "· schema:", FQ)
+o = run(L, A0, C, SEASONS_RUN, TG, EM, ever=EV, line_sheet=LS, exclude=EXCLUDE)
+print(o["classes"].pivot_table(index=["season_key", "division"], columns="history_class", values="styles", fill_value=0))
 
 
 def save(pdf, table):
@@ -31,5 +45,5 @@ def save(pdf, table):
 
 for name, table in (("styles", "nl_forecast"), ("country", "nl_forecast_country"), ("weekly", "nl_forecast_weekly"),
                     ("analogues", "nl_analogues"), ("backtest", "nl_backtest"),
-                    ("weights", "nl_weights")):
+                    ("weights", "nl_weights"), ("classes", "nl_class_counts")):
     save(o[name], table)

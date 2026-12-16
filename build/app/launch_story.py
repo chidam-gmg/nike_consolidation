@@ -187,9 +187,14 @@ def build(r: dict, img: str | None, img_src: str | None, ana: pd.DataFrame, weig
                      f"<b>±{float(ct_['wape']) * 100:.0f}%</b> by country and <b>±{float(dg_['wape']) * 100:.0f}%</b> by "
                      f"division × gender — the level buys are planned at.")
     if low:
+        cut = 0.714 if str(r.get("division")) == "FOOTWEAR" else 0.45      # nl_engine.LOW_LOOK_BY_DIVISION / LOW_LOOK
         trust.insert(0, "<b>Low confidence:</b> an image was read, but no past launch looks much like this one (visual "
-                        f"similarity {float(look_sim):.2f}, below 0.45). It is a new look for the range, so treat the number as a "
+                        f"similarity {float(look_sim):.2f}, below {cut}). It is a new look for the range, so treat the number as a "
                         "starting point for the buyer, not a forecast to plan on.")
+    ls_ = r.get("look_scale")
+    if ls_ is not None and ls_ == ls_ and float(ls_) < 0.999:
+        trust.insert(0, f"<b>Adjusted for look:</b> the look-alikes' sales were scaled by × {float(ls_):.2f}. In past men's "
+                        "shoe launches, the less alike the look-alikes looked, the more the forecast ran high (by up to 56%).")
     if image_method and len(vrow) and pd.notna(vrow.iloc[0].get("val_bias", None)):
         trust.append(f"Image look-alikes forecast on the high side in the test (bias {vrow.iloc[0].val_bias * 100:+.0f}% vs "
                      f"{vrow.iloc[0].val_bias_fallback * 100:+.0f}% for attributes alone) — the price of choosing look-alikes that "

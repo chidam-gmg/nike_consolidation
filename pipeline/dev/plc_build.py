@@ -1,0 +1,185 @@
+"""Article life-cycle scorecard (dev only). Builds the plc_* tables that the dev app's Sell-through tab reads.
+
+Read-only on the engine: it reads the dev engine's tables and history, and never writes to them. Sell-through is READ from
+the sell-through pipeline's own tables (bu_region_level_sell_through_v1), never recomputed here.
+Run:  python pipeline/dev/plc_build.py            (from the project root, venv active)
+"""
+import os, sys
+sys.path.insert(0, os.path.dirname(__file__)); import sq
+
+S    = "sports_analytics_test.nike_consolidation_dev"
+STT  = "project_mang_analytics.dev_test.bu_region_level_sell_through_v1"      # article x BU x country (received sell-through)
+PLC  = "project_mang_analytics.dev_test.article_sell_through_target"          # life (3 / 6 months ...) and target per article
+PM   = "prod_mena.gold.mena_sports_product_master_view"
+GRN  = "prod_mena.gold.sports_store_and_warehouse_grn_dates"
+SALE = "sap_gmg_datalake.silver.fct_sap_sales_detail_v"
+DEFAULT_LIFE_WEEKS, DEFAULT_TARGET, DECAY = 13, 0.75, 0.85
+EXPAND_HAIRCUT = 0.5      # a store new to an article is assumed to sell it at half the pace of the stores that carry it (assumption)                    # business 16 Dec: missing life = 3 months, 75%
+
+def q(sql): return sq.sql(sql)
+AS_OF = dict(q(f"SELECT param_name, param_value FROM {S}.run_config")[1])["AS_OF_DATE"]
+
+CTES = f"""
+reg AS (SELECT * FROM VALUES ('UAE','AE'),('KSA','SA'),('QTR','QA'),('KWT','KW'),('OMN','OM'),('BAH','BH'),('EGY','EG') AS t(region, country)),
+pm AS (SELECT MATERIAL AS article_code, MAX(COALESCE(NULLIF(TRIM(RT_CONFMAT), ''), MATERIAL)) AS generic_article,
+              MAX(UPPER(TRIM(`/BIC/ZRWGH2_T`))) AS division FROM {PM} GROUP BY MATERIAL),
+gen AS (SELECT generic_article, MAX(division) division FROM pm GROUP BY 1),
+tier AS (SELECT store_code AS store_id, country_iso AS country, CAST(tier AS INT) tier, store_name FROM {S}.cfg_store_tier),
+plc AS (SELECT Article_Code AS generic_article, MAX(updated_PLC) plc_code, MAX(PLC_Description) plc_desc, MAX(OTB_Target_Percentage) target FROM {PLC} GROUP BY 1)
+"""
+
+def build_country():
+    q(f"""CREATE OR REPLACE TABLE {S}.plc_article_country AS
+WITH {CTES},
+st AS (SELECT r.country, b.Article_Code AS generic_article, MAX(b.product_title) product_title, MAX(b.gender) gender, MAX(b.level2) category,
+         MAX(b.corrected_season) season, SUM(b.Net_Sold_Qty) sold, SUM(b.OBR_Delivered_Qty) delivered, SUM(b.OBR_Total_Qty) ordered,
+         MAX(b.Received_Sell_Through) st_received, SUM(b.Net_Sales_Value_without_VAT_AED) net_sales_aed, SUM(b.Margin_Value_AED) margin_aed,
+         MAX(b.Last_SOH_Date) st_as_of
+       FROM {STT} b JOIN reg r ON r.region = b.Sell_Through_Region WHERE b.Sell_Through_BU = 'NIKE_RTL' GROUP BY 1, 2),
+sst AS (SELECT country, generic_article, SUM(net_sold) store_sold, SUM(opening_qty + received_qty) store_base   -- store-level reading (same pipeline), the fallback
+        FROM {S}.style_sell_through WHERE net_sold IS NOT NULL GROUP BY 1, 2),
+stk AS (SELECT e.country, e.generic_article,
+          SUM(CASE WHEN t.tier IN (1, 2) THEN e.effective_stock ELSE 0 END) store_stock,
+          SUM(CASE WHEN t.tier = 3 THEN e.effective_stock ELSE 0 END) fol_stock,
+          COUNT(DISTINCT CASE WHEN t.tier IN (1, 2) AND e.effective_stock > 0 THEN e.store_id END) stores_with_stock,
+          MAX(e.unit_cost_aed) unit_cost_aed
+        FROM {S}.effective_stock e LEFT JOIN tier t ON t.store_id = e.store_id GROUP BY 1, 2),
+dc AS (SELECT d.country, p.generic_article, SUM(s.pool_atp) dc_stock,
+              SUM(CASE WHEN d.pool_id <> 'HUB' THEN s.pool_atp ELSE 0 END) dc_stock_own, SUM(CASE WHEN d.pool_id = 'HUB' THEN s.pool_atp ELSE 0 END) dc_stock_hub
+       FROM (SELECT DISTINCT country, pool_id FROM {S}.cfg_replen_dc) d JOIN {S}.dc_pool_stock s ON s.pool_id = d.pool_id
+       JOIN pm p ON p.article_code = s.article_code GROUP BY 1, 2),
+grn AS (SELECT t.country, p.generic_article, MIN(CASE WHEN t.tier IN (1, 2) THEN to_date(g.First_GRN_Date) END) launch_fp, MIN(to_date(g.First_GRN_Date)) launch_any
+        FROM {GRN} g JOIN tier t ON t.store_id = CAST(g.Location AS STRING) JOIN pm p ON p.article_code = g.Material GROUP BY 1, 2),
+sal AS (SELECT t.country, p.generic_article, CAST(FLOOR(datediff(DATE'{AS_OF}', f.txn_date) / 7) AS INT) k, SUM(f.txn_qty) u
+        FROM {SALE} f JOIN tier t ON t.store_id = f.site_code AND t.tier IN (1, 2) JOIN pm p ON p.article_code = f.variant_article_code
+        WHERE f.distr_channel = '10' AND f.txn_date > date_sub(DATE'{AS_OF}', 91) AND f.txn_date <= DATE'{AS_OF}' GROUP BY 1, 2, 3),
+rate AS (SELECT country, generic_article, SUM(CASE WHEN k < 4 THEN u ELSE 0 END) sold_4wk, SUM(u) sold_13wk, SUM(POW({DECAY}, k) * u) wu FROM sal GROUP BY 1, 2),
+uni AS (SELECT country, generic_article FROM stk WHERE store_stock + fol_stock > 0
+        UNION SELECT d.country, d.generic_article FROM dc d JOIN st ON st.country = d.country AND st.generic_article = d.generic_article WHERE d.dc_stock > 0),
+b AS (SELECT u.country, u.generic_article, st.product_title, g.division, st.gender, st.category, COALESCE(st.season, aa.season) season,
+        COALESCE(p.plc_desc, '3 MONTHS (assumed)') plc_desc,
+        CASE p.plc_code WHEN '0001' THEN 13 WHEN '0002' THEN 26 WHEN '0004' THEN 39 WHEN '0005' THEN 52 WHEN '0006' THEN 78 WHEN '0003' THEN NULL ELSE {DEFAULT_LIFE_WEEKS} END life_weeks,
+        CASE WHEN p.plc_code = '0003' THEN 1 ELSE 0 END long_life,
+        COALESCE(p.target, {DEFAULT_TARGET}) target, COALESCE(gr.launch_fp, gr.launch_any) first_receipt,
+        CASE WHEN COALESCE(st.season, aa.season) LIKE 'CORE%' OR aa.is_core THEN 1 ELSE 0 END is_core,
+        COALESCE(CASE WHEN st.season RLIKE '^(SP|SU|FA|HO)[A-Z]{{2}}-[0-9]{{4}}$' THEN make_date(CAST(RIGHT(st.season, 4) AS INT), CASE LEFT(st.season, 2) WHEN 'SP' THEN 1 WHEN 'SU' THEN 4 WHEN 'FA' THEN 7 ELSE 10 END, 1) END, aa.season_start) season_start,
+        st.sold sold_country_table, st.delivered delivered_country_table, st.ordered, st.st_received, st.net_sales_aed, st.margin_aed, st.st_as_of,
+        CASE WHEN st.delivered >= 5 AND st.st_received <= 1 THEN 'Country table' WHEN ss.store_base >= 5 THEN 'Store table' END st_source,
+        CASE WHEN st.delivered >= 5 AND st.st_received <= 1 THEN st.sold WHEN ss.store_base >= 5 THEN ss.store_sold END sold,
+        CASE WHEN st.delivered >= 5 AND st.st_received <= 1 THEN st.delivered WHEN ss.store_base >= 5 THEN ss.store_base END delivered,
+        CASE WHEN st.delivered >= 5 AND st.st_received <= 1 THEN st.st_received WHEN ss.store_base >= 5 THEN ss.store_sold / ss.store_base END st_now,
+        COALESCE(k.store_stock, 0) store_stock, COALESCE(k.fol_stock, 0) fol_stock, COALESCE(k.stores_with_stock, 0) stores_with_stock, k.unit_cost_aed,
+        COALESCE(d.dc_stock, 0) dc_stock, COALESCE(d.dc_stock_own, 0) dc_stock_own, COALESCE(d.dc_stock_hub, 0) dc_stock_hub, COALESCE(r.sold_4wk, 0) sold_4wk, COALESCE(r.sold_13wk, 0) sold_13wk, COALESCE(r.wu, 0) wu
+      FROM uni u LEFT JOIN st ON st.country = u.country AND st.generic_article = u.generic_article
+      LEFT JOIN (SELECT generic_article, MAX(season_start) season_start, MAX(CONCAT(season_tag, '-', season_year)) season, MAX(is_core) is_core FROM {S}.article_age GROUP BY 1) aa ON aa.generic_article = u.generic_article
+      LEFT JOIN plc p ON p.generic_article = u.generic_article LEFT JOIN gen g ON g.generic_article = u.generic_article
+      LEFT JOIN grn gr ON gr.country = u.country AND gr.generic_article = u.generic_article
+      LEFT JOIN stk k ON k.country = u.country AND k.generic_article = u.generic_article
+      LEFT JOIN dc d ON d.country = u.country AND d.generic_article = u.generic_article
+      LEFT JOIN sst ss ON ss.country = u.country AND ss.generic_article = u.generic_article
+      LEFT JOIN rate r ON r.country = u.country AND r.generic_article = u.generic_article),
+b2 AS (SELECT *, CASE WHEN first_receipt IS NOT NULL THEN GREATEST(first_receipt, COALESCE(season_start, first_receipt)) END launch_date FROM b),
+c AS (SELECT *, datediff(DATE'{AS_OF}', launch_date) / 7.0 weeks_live,
+        GREATEST(wu, 0) / ((1 - POW({DECAY}, LEAST(13, GREATEST(1, CEIL(COALESCE(datediff(DATE'{AS_OF}', launch_date) / 7.0, 13)))))) / (1 - {DECAY})) rate_wk FROM b2),
+d2 AS (SELECT *, GREATEST(life_weeks - weeks_live, 0) weeks_left, target * LEAST(weeks_live / life_weeks, 1) target_to_date,
+        store_stock + dc_stock available FROM c),
+e AS (SELECT *, CASE WHEN delivered > 0 THEN (sold + LEAST(rate_wk * weeks_left, available)) / delivered END projected_st,
+        CASE WHEN weeks_left > 0 THEN GREATEST(target * delivered - sold, 0) / weeks_left END needed_wk,
+        CASE WHEN st_source IS NULL THEN 'No reliable sell-through' END st_note
+      FROM d2)
+SELECT *,
+  CASE WHEN long_life = 1 OR is_core = 1 THEN 'Core or long life'
+       WHEN launch_date IS NULL OR (store_stock = 0 AND COALESCE(sold, 0) <= 0 AND weeks_live IS NULL) THEN 'Not in stores yet'
+       WHEN weeks_live < 3 THEN 'Launch' WHEN weeks_live <= life_weeks / 3.0 THEN 'Early life' WHEN weeks_live <= life_weeks * 2 / 3.0 THEN 'Mid life'
+       WHEN weeks_live <= life_weeks THEN 'Late life' ELSE 'Life over' END stage,
+  CASE WHEN long_life = 1 OR is_core = 1 THEN 'Core or long life'
+       WHEN launch_date IS NULL THEN 'Not launched'
+       WHEN st_note = 'No reliable sell-through' THEN 'No reading'
+       WHEN weeks_live > life_weeks THEN CASE WHEN st_now >= target THEN 'Life over, target met' ELSE 'Life over, target missed' END
+       WHEN st_now >= target THEN 'Target met' WHEN projected_st >= target THEN 'On pace'
+       WHEN projected_st >= target - 0.10 THEN 'Slightly behind' ELSE 'Behind' END status,
+  DATE'{AS_OF}' as_of_date, current_timestamp() built_at
+FROM e""")
+
+def build_store():
+    """Where each article's stock sits against where it sells (store level)."""
+    q(f"""CREATE OR REPLACE TABLE {S}.plc_article_store AS
+WITH {CTES},
+a AS (SELECT country, generic_article, stage, status, life_weeks, weeks_live, weeks_left FROM {S}.plc_article_country),
+stk AS (SELECT e.store_id, e.generic_article, SUM(e.effective_stock) stock, SUM(CASE WHEN e.effective_stock > 0 THEN 1 ELSE 0 END) sizes_in_stock
+        FROM {S}.effective_stock e GROUP BY 1, 2),
+sal AS (SELECT f.site_code AS store_id, p.generic_article, SUM(CASE WHEN f.txn_date > date_sub(DATE'{AS_OF}', 28) THEN f.txn_qty ELSE 0 END) sold_4wk,
+          SUM(f.txn_qty) sold_13wk, SUM(POW({DECAY}, FLOOR(datediff(DATE'{AS_OF}', f.txn_date) / 7)) * f.txn_qty) wu
+        FROM {SALE} f JOIN tier t ON t.store_id = f.site_code JOIN pm p ON p.article_code = f.variant_article_code
+        WHERE f.distr_channel = '10' AND f.txn_date > date_sub(DATE'{AS_OF}', 91) AND f.txn_date <= DATE'{AS_OF}' GROUP BY 1, 2),
+ss AS (SELECT store_id, generic_article, MAX(st_store) st_store, MAX(weeks_in_store) weeks_in_store, MAX(st_class) st_class FROM {S}.style_sell_through GROUP BY 1, 2),
+u AS (SELECT store_id, generic_article FROM stk WHERE stock > 0 UNION SELECT store_id, generic_article FROM sal WHERE sold_13wk > 0),
+b AS (SELECT t.country, u.store_id, t.store_name, t.tier, u.generic_article, COALESCE(k.stock, 0) stock, COALESCE(k.sizes_in_stock, 0) sizes_in_stock,
+        COALESCE(s.sold_4wk, 0) sold_4wk, COALESCE(s.sold_13wk, 0) sold_13wk,
+        GREATEST(COALESCE(s.wu, 0), 0) / ((1 - POW({DECAY}, LEAST(13, GREATEST(1, COALESCE(x.weeks_in_store, 13))))) / (1 - {DECAY})) rate_wk,
+        x.st_store, x.weeks_in_store, x.st_class
+      FROM u JOIN tier t ON t.store_id = u.store_id LEFT JOIN stk k ON k.store_id = u.store_id AND k.generic_article = u.generic_article
+      LEFT JOIN sal s ON s.store_id = u.store_id AND s.generic_article = u.generic_article
+      LEFT JOIN ss x ON x.store_id = u.store_id AND x.generic_article = u.generic_article)
+SELECT b.*, a.stage, a.status, a.weeks_left, LEAST(COALESCE(a.weeks_left, 0), 8) horizon_weeks,
+  b.rate_wk * LEAST(COALESCE(a.weeks_left, 0), 8) expect_sell,
+  -- surplus: stock this store will not sell in the rest of the article's life at its own rate (not counted in the first 3 weeks in the store)
+  CASE WHEN b.tier IN (1, 2) AND COALESCE(b.weeks_in_store, 99) >= 3 THEN GREATEST(b.stock - CEIL(b.rate_wk * LEAST(COALESCE(a.weeks_left, 0), 8)), 0) ELSE 0 END surplus,
+  -- short: what a full-price store would sell beyond what it holds
+  CASE WHEN b.tier IN (1, 2) THEN GREATEST(FLOOR(b.rate_wk * LEAST(COALESCE(a.weeks_left, 0), 8) - b.stock), 0) ELSE 0 END short,
+  DATE'{AS_OF}' as_of_date
+FROM b JOIN a ON a.country = b.country AND a.generic_article = b.generic_article""")
+
+
+def build_decision():
+    """One steering decision per article and country, with today's engine lines beside it (read only)."""
+    run = q(f"SELECT run_id FROM {S}.replen_recommendations_history GROUP BY 1 ORDER BY MAX(run_ts) DESC LIMIT 1")[1][0][0]
+    q(f"""CREATE OR REPLACE TABLE {S}.plc_article_decision AS
+WITH s AS (SELECT country, generic_article, SUM(surplus) surplus_units, SUM(short) short_units,
+             SUM(CASE WHEN tier = 1 THEN surplus ELSE 0 END) surplus_t1, SUM(CASE WHEN tier = 2 THEN short ELSE 0 END) short_t2,
+             SUM(CASE WHEN tier IN (1, 2) AND stock > 0 AND sold_4wk <= 0 THEN 1 ELSE 0 END) idle_stores,
+             SUM(CASE WHEN tier IN (1, 2) AND short > 0 THEN 1 ELSE 0 END) short_stores,
+             SUM(CASE WHEN tier IN (1, 2) AND stock > 0 THEN 1 ELSE 0 END) fp_stores
+           FROM {S}.plc_article_store GROUP BY 1, 2),
+si AS (SELECT country, store_id, SUM(sold_13wk) / AVG(SUM(sold_13wk)) OVER (PARTITION BY country) idx FROM {S}.plc_article_store WHERE tier IN (1, 2) GROUP BY 1, 2),
+ci AS (SELECT country, SUM(idx) idx_all, COUNT(*) fp_stores_country FROM si GROUP BY 1),
+ex AS (SELECT t.country, t.generic_article, SUM(t.rate_wk) rate_carry, SUM(i.idx) idx_carry, COUNT(*) carry_stores, MAX(t.horizon_weeks) horizon_weeks
+       FROM {S}.plc_article_store t JOIN si i ON i.country = t.country AND i.store_id = t.store_id WHERE t.tier IN (1, 2) AND (t.stock > 0 OR t.sold_4wk > 0) GROUP BY 1, 2),
+rep AS (SELECT country, parent_article generic_article, SUM(recommended_qty) eng_dc_qty FROM {S}.replen_recommendations_history WHERE run_id = '{run}' GROUP BY 1, 2),
+ibt AS (SELECT country, parent_article generic_article, SUM(recommended_qty) eng_move_qty FROM {S}.recommendations_history WHERE run_id = '{run}' GROUP BY 1, 2),
+apo AS (SELECT country, generic_article, SUM(apo_qty) eng_pullout_qty FROM {S}.apo_recommendations_history WHERE run_id = '{run}' GROUP BY 1, 2),
+b AS (SELECT a.*, COALESCE(s.surplus_units, 0) surplus_units, COALESCE(s.short_units, 0) short_units, COALESCE(s.surplus_t1, 0) surplus_t1, COALESCE(s.short_t2, 0) short_t2,
+        COALESCE(s.idle_stores, 0) idle_stores, COALESCE(s.short_stores, 0) short_stores, COALESCE(s.fp_stores, 0) fp_stores,
+        COALESCE(r.eng_dc_qty, 0) eng_dc_qty, COALESCE(i.eng_move_qty, 0) eng_move_qty, COALESCE(p.eng_pullout_qty, 0) eng_pullout_qty,
+        GREATEST(a.target * a.delivered - a.sold - LEAST(a.rate_wk * a.weeks_left, a.available), 0) gap_units,
+        ci.fp_stores_country, COALESCE(ex.carry_stores, 0) carry_stores,
+        COALESCE({EXPAND_HAIRCUT} * ex.rate_carry / NULLIF(ex.idx_carry, 0) * GREATEST(ci.idx_all - ex.idx_carry, 0) * ex.horizon_weeks, 0) expand_potential
+      FROM {S}.plc_article_country a LEFT JOIN s ON s.country = a.country AND s.generic_article = a.generic_article
+      LEFT JOIN ci ON ci.country = a.country LEFT JOIN ex ON ex.country = a.country AND ex.generic_article = a.generic_article
+      LEFT JOIN rep r ON r.country = a.country AND r.generic_article = a.generic_article
+      LEFT JOIN ibt i ON i.country = a.country AND i.generic_article = a.generic_article
+      LEFT JOIN apo p ON p.country = a.country AND p.generic_article = a.generic_article),
+c0 AS (SELECT *, LEAST(short_units, dc_stock) from_dc_units, LEAST(GREATEST(short_units - dc_stock, 0), surplus_units) from_store_units FROM b),
+c AS (SELECT *, FLOOR(LEAST(expand_potential, GREATEST(surplus_units + dc_stock - from_dc_units - from_store_units, 0))) expand_units FROM c0),
+d AS (SELECT *, LEAST(gap_units, from_dc_units + from_store_units + expand_units) fixable_units FROM c)
+SELECT *,
+  CASE WHEN status = 'Core or long life' THEN 'Replenish as a core line'
+       WHEN status = 'Not launched' THEN CASE WHEN dc_stock > 0 THEN 'Allocate to stores' ELSE 'Nothing to steer' END
+       WHEN status = 'No reading' THEN 'No sell-through reading'
+       WHEN stage = 'Life over' THEN CASE WHEN store_stock > 0 THEN 'Send remaining to factory stores' WHEN dc_stock > 0 THEN 'Send DC stock to factory stores' ELSE 'Life over, nothing left in full-price stores' END
+       WHEN stage = 'Launch' THEN CASE WHEN from_dc_units > 0 THEN 'Keep replenishing from the DC' ELSE 'Hold: first 3 weeks' END
+       WHEN status IN ('Target met', 'On pace') THEN CASE WHEN from_dc_units > 0 THEN 'Keep replenishing from the DC' WHEN from_store_units > 0 THEN 'Top up selling stores from slow stores' ELSE 'On track, no action' END
+       WHEN gap_units > 0 AND fixable_units >= 0.5 * gap_units THEN CASE WHEN expand_units > from_dc_units + from_store_units THEN 'Widen distribution to more stores' WHEN from_dc_units >= from_store_units THEN 'Push DC stock to selling stores' ELSE 'Move from slow stores to selling stores' END
+       WHEN fixable_units > 0 THEN 'Move what sells, and flag for markdown'
+       ELSE 'Flag for markdown: moving stock will not close the gap' END decision,
+  CASE WHEN stage NOT IN ('Life over', 'Launch') AND status IN ('Behind', 'Slightly behind') AND fixable_units < 0.5 * gap_units AND weeks_live >= 4 THEN 1 ELSE 0 END markdown_flag,
+  '{run}' engine_run_id
+FROM d""")
+
+
+if __name__ == "__main__":
+    steps = sys.argv[1:] or ["country"]
+    if steps == ["all"]: steps = ["country", "store", "decision"]
+    if "country" in steps: build_country(); print("plc_article_country built, as of", AS_OF)
+    if "store" in steps: build_store(); print("plc_article_store built")
+    if "decision" in steps: build_decision(); print("plc_article_decision built")

@@ -62,9 +62,68 @@ def _dc_src(run_id: str) -> str:
     return dbio._src("replen_recommendations", run_id)
 
 
-_IBT_REVIEW = f"(inventory_cost_aed >= {float(REVIEW_MIN_AED)} OR recommended_qty >= {int(REVIEW_MIN_QTY)})"
-_DC_REVIEW = (f"(decision IS NOT NULL OR recommended_qty >= {int(REVIEW_MIN_QTY)} "
-              f"OR recommended_qty * unit_price_aed >= {float(REVIEW_MIN_AED)})")
+# Auto-approval rule. SIZE_MAX (since 14 Dec) = the business rule as given in "8.12 Comments", Auto-approval rules: "Size only.
+# T1 min 2 and max 5, above 5 the app should ask approval. T2 min 1 and max 3." A line is auto-approved unless it takes the
+# store above its tier's size max (NFS uses Tier 2 for now). ALL = also the engine team's own triggers below (high value,
+# large qty, style-speed checks, A+ display, full-size top-up), which business did not ask for.
+REVIEW_RULE = "SIZE_MAX"
+_SIZE_ONLY = lambda why: [x for x in why if REVIEW_RULE == "ALL" or x[1] == "Above tier size max"]
+# IBT review triggers (business validation 2026-11-30: allocators found "N" lines that needed a look): high value / qty,
+# receiver does not sell the style, giver sells the style faster than the receiver, A+ display-curve line (no sales asked).
+_IBT_WHY = [(f"COALESCE(inventory_cost_aed, 0) >= {float(REVIEW_MIN_AED)}", "High value"),
+            (f"recommended_qty >= {int(REVIEW_MIN_QTY)}", "Large qty"),
+            ("COALESCE(receiver_parent_ros, 0) = 0", "Receiver does not sell the style"),
+            ("COALESCE(donor_parent_ros, 0) > COALESCE(receiver_parent_ros, 0)", "Giver sells the style faster"),
+            ("demand_type = 'APLUS_CURVE'", "A+ display size"),
+            # R-21 (business 8 Dec, engine 12 Dec): the receiver ends above its tier's size MAX (Tier 1: 5, Tier 2 / NFS: 3)
+            ("COALESCE(auto_approve, 'Y') = 'N'", "Above tier size max")]
+_IBT_WHY = _SIZE_ONLY(_IBT_WHY)
+_IBT_REVIEW = "(" + " OR ".join(c for c, _ in _IBT_WHY) + ")"
+_IBT_REVIEW_WHY = ("concat_ws(' · ', " + ", ".join(f"IF({c}, '{t}', NULL)" for c, t in _IBT_WHY) + ")")
+# DC review triggers. A full-size top-up of TOPUP_ROUTINE_QTY or less is routine unless another trigger fires (dev trial,
+# 14 Dec: 1,013 of the 1,663 DC review lines were 1-unit top-ups worth AED 73 on average). 0 = every top-up needs a person.
+# "Above tier size max" (R-21) is worked out from the stock itself: the engine's auto_approve flag is also 'N' on every
+# top-up line, which labelled all of them as above the max.
+TOPUP_ROUTINE_QTY = 1
+_DC_ABOVE_MAX = ("(size_max IS NOT NULL AND COALESCE(store_atp, 0) + COALESCE(store_intransit, 0) + recommended_qty "
+                 "> size_max)")
+_DC_WHY = [(f"(decision IS NOT NULL AND recommended_qty > {int(TOPUP_ROUTINE_QTY)})", "Full-size top-up"),
+           (f"COALESCE(recommended_qty * unit_price_aed, 0) >= {float(REVIEW_MIN_AED)}", "High value"),   # no price must not leave the line in limbo
+           (f"recommended_qty >= {int(REVIEW_MIN_QTY)}", "Large qty"),
+           (_DC_ABOVE_MAX, "Above tier size max")]
+_DC_WHY = _SIZE_ONLY(_DC_WHY)
+_DC_REVIEW = "(" + " OR ".join(c for c, _ in _DC_WHY) + ")"
+_DC_REVIEW_WHY = ("concat_ws(' · ', " + ", ".join(f"IF({c}, '{t}', NULL)" for c, t in _DC_WHY) + ")")
+
+
+# ---------- article hierarchy: business category (cfg_category_converter, the business team's converter), division, AH2,
+# sport (SAP "Category Description"), gender, season ----------
+DIMS = ["category", "division", "ah2", "sport", "gender"]          # allocator filters, in this order
+DIM_LABEL = {"division": "Division", "category": "Category", "ah2": "AH2", "sport": "Sport", "gender": "Gender",
+             "season": "Season & year"}
+
+
+def _hier(keys_sql: str, key: str = "MATERIAL") -> str:
+    """Query: one row per article (key MATERIAL) or style (key RT_CONFMAT) in keys_sql, with its hierarchy as `k` + DIMS
+    + season (current SAP season, raw code, e.g. 'HOCF 2026') + orig_season (launch season, e.g. 'SPRG 2025'). category = the business category from the converter, keyed on brand + SAP category
+    description + gender + division (the engine's join); 'NOT MAPPED' when the converter has no row for the key."""
+    return f"""SELECT h.k, h.division, COALESCE(cc.business_category, 'NOT MAPPED') AS category, h.ah2, h.sport, h.gender, h.season,
+                      h.orig_season
+               FROM (SELECT {key} AS k, COALESCE(MAX(TRIM(`/BIC/ZRWGH2_T`)), 'NOT SET') AS division,
+                            COALESCE(MAX(TRIM(CM_CDT3_TXTMD)), 'NOT SET') AS ah2,
+                            COALESCE(MAX(TRIM(`/BIC/ZRWGH3_T`)), 'NOT SET') AS sport, COALESCE(MAX(TRIM(`/BIC/ZCHWGH5`)), 'NOT SET') AS gender,
+                            -- SEASON RULE (2026-12-07): always the CURRENT season + year = RF_SEASON + RT_SEAYR, shown as the raw
+                            -- SAP code (e.g. 'HOCF 2026'; matches atp_detail.season / season_year on every Nike SKU). The
+                            -- ORIGINAL (launch) season = /BIC/ZCHSEASON + /BIC/ZCHSEASYR, shown separately; never mix the two.
+                            COALESCE(NULLIF(CONCAT_WS(' ', MAX(UPPER(TRIM(RF_SEASON))), MAX(TRIM(RT_SEAYR))), ''), 'NOT SET') AS season,
+                            COALESCE(NULLIF(CONCAT_WS(' ', MAX(UPPER(TRIM(`/BIC/ZCHSEASON`))), MAX(TRIM(`/BIC/ZCHSEASYR`))), ''),
+                                     'NOT SET') AS orig_season,
+                            MAX(UPPER(CONCAT(COALESCE(RF_BNDID, ''), COALESCE(`/BIC/ZRWGH3_T`, ''), COALESCE(`/BIC/ZCHWGH5`, ''),
+                                             COALESCE(`/BIC/ZRWGH2_T`, '')))) AS ck
+                     FROM prod_mena.gold.mena_sports_product_master_view
+                     WHERE MATL_CAT = '02' AND {key} IN ({keys_sql}) GROUP BY {key}) h
+               LEFT JOIN (SELECT UPPER(converter_key) AS ck, MAX(business_category) AS business_category
+                          FROM {FQ}.cfg_category_converter GROUP BY 1) cc ON cc.ck = h.ck"""
 
 
 # ---------- run + scope ----------
@@ -97,23 +156,105 @@ def store_names() -> dict:
 
 # ---------- today: totals per movement type ----------
 def type_totals(run_id: str) -> pd.DataFrame:
-    """Per movement type x country (country NULL = all countries): SKUs (child articles) and qty, total and needing a person."""
+    """Per movement type x country (country NULL = all countries) x hierarchy: SKUs (child articles) and qty, total and
+    needing a person. An article has one hierarchy, so SKU counts add up across hierarchy rows (not across countries)."""
     df = run_sql(f"""
         WITH u AS (
           SELECT 'IBT' AS movement_type, country, article, recommended_qty AS qty, {_IBT_REVIEW} AS rv FROM {_ibt_src(run_id)}
           UNION ALL
-          SELECT 'DC_TRANSFER', country, article, recommended_qty, {_DC_REVIEW} FROM {_dc_src(run_id)} WHERE recommended_qty >= 1)
-        SELECT movement_type, country, COUNT(*) AS transfers, COUNT(DISTINCT article) AS skus, SUM(qty) AS qty,
+          SELECT 'DC_TRANSFER', country, article, recommended_qty, {_DC_REVIEW} FROM {_dc_src(run_id)} WHERE recommended_qty >= 1),
+        h AS ({_hier("SELECT article FROM u")})
+        SELECT movement_type, country, h.division, h.category, h.ah2, h.sport, h.gender,
+               COUNT(*) AS transfers, COUNT(DISTINCT article) AS skus, SUM(qty) AS qty,
                COUNT_IF(rv) AS review_transfers, COUNT(DISTINCT IF(rv, article, NULL)) AS review_skus,
                SUM(IF(rv, qty, 0)) AS review_qty
-        FROM u GROUP BY GROUPING SETS ((movement_type, country), (movement_type))""")
+        FROM u LEFT JOIN h ON h.k = u.article
+        GROUP BY GROUPING SETS ((movement_type, country, h.division, h.category, h.ah2, h.sport, h.gender),
+                               (movement_type, h.division, h.category, h.ah2, h.sport, h.gender))""")
     return _nums(df, ["transfers", "skus", "qty", "review_transfers", "review_skus", "review_qty"])
+
+
+TOP_N, EXP_DAYS = 300, 21      # top sellers = a store's top 300 styles by net sales (6 weeks); value horizon = 3 weeks
+
+
+def _lines_sql(run_id: str) -> str:
+    """Every proposed line (IBT + DC transfer) with its 3-week value: exp_aed = min(qty, receiver daily sales x 21) x price.
+    The same basis everywhere: manager impact, proposal value, executive KPIs and drill-downs."""
+    return f"""
+        SELECT u.*, LEAST(u.qty, COALESCE(u.ros, 0) * {EXP_DAYS}) * COALESCE(u.price, 0) AS exp_aed FROM (
+          SELECT 'IBT' AS movement_type, country, CONCAT(donor_store, '|', receiver_store, '|', article) AS line_key,
+                 CAST(donor_store AS STRING) AS from_site, CAST(receiver_store AS STRING) AS to_site, parent_article, article,
+                 UPPER(TRIM(division)) AS division, recommended_qty AS qty, receiver_ros AS ros,
+                 COALESCE(receiver_net_sales_per_unit, expected_sales_uplift / NULLIF(recommended_qty, 0)) AS price,
+                 COALESCE(donor_ros, 0) = 0 AS zero_seller, inventory_cost_aed AS cost_aed, reason, {_IBT_REVIEW} AS review
+          FROM {_ibt_src(run_id)}
+          UNION ALL
+          SELECT 'DC_TRANSFER', country, CONCAT(source, '|', receiver_store, '|', article), CAST(source AS STRING),
+                 CAST(receiver_store AS STRING), parent_article, article, UPPER(TRIM(division)), recommended_qty, demand_rate_day,
+                 unit_price_aed, FALSE, 0, reason, {_DC_REVIEW}
+          FROM {_dc_src(run_id)} WHERE recommended_qty >= 1) u"""
+
+
+def proposal_value(run_id: str) -> pd.DataFrame:
+    """Every proposed line with what it is worth over the next 3 weeks (the Beacon top-seller method):
+    exp_aed = min(qty, receiver daily sales x 21) x price — the sales at risk if the line is not actioned.
+    top_rank = the style's rank by net sales at the receiving store (last 6 weeks, top 300 only);
+    zero_seller = the giving store sold none of it (IBT), cost_aed = that stock at cost."""
+    df = run_sql(f"""
+        WITH s AS (SELECT site_code AS store, variant_article_code AS a,
+                          SUM(txn_net_amount / NULLIF(exchange_rate, 0)) AS ns   -- AED (exchange_rate = local per AED)
+                   FROM sap_gmg_datalake.silver.fct_sap_sales_detail_v
+                   WHERE txn_date >= date_sub(current_date(), 42) AND distr_channel = '10'
+                     AND site_code IN (SELECT CAST(store_code AS STRING) FROM {FQ}.cfg_store_grade) GROUP BY 1, 2),
+        m AS (SELECT MATERIAL AS a, MAX(RT_CONFMAT) AS parent FROM prod_mena.gold.mena_sports_product_master_view
+              WHERE MATL_CAT = '02' AND MATERIAL IN (SELECT a FROM s) GROUP BY 1),
+        top AS (SELECT * FROM (SELECT store, parent, ROW_NUMBER() OVER (PARTITION BY store ORDER BY SUM(ns) DESC) AS rk
+                               FROM s JOIN m USING (a) GROUP BY store, parent) WHERE rk <= {TOP_N}),
+        u AS ({_lines_sql(run_id)})
+        SELECT u.*, top.rk AS top_rank FROM u LEFT JOIN top ON top.store = u.to_site AND top.parent = u.parent_article""")
+    df = _nums(df, ["qty", "ros", "price", "cost_aed", "exp_aed", "top_rank"])
+    for c in ("zero_seller", "review"):
+        df[c] = df[c].astype(str).str.lower() == "true"
+    return df
+
+
+SEASON_IDX = {"SPRG": 0, "SUMR": 1, "FALL": 2, "HOLI": 3, "SPCF": 0, "SUCF": 1, "FACF": 2, "HOCF": 3}
+
+
+def store_freshness() -> pd.DataFrame:
+    """Store stock (qty, cost) per store x division x article season, for the freshness view (in season, season -1 ...)."""
+    df = run_sql(f"""
+        WITH e AS (SELECT CAST(store_id AS STRING) AS store, article_code AS a, effective_stock AS q,
+                          effective_stock * unit_cost_aed AS cost
+                   FROM {FQ}.effective_stock WHERE effective_stock > 0),
+        m AS (SELECT MATERIAL AS a, MAX(TRIM(`/BIC/ZRWGH2_T`)) AS division, MAX(RT_SEAYR) AS yr, MAX(UPPER(TRIM(RF_SEASON))) AS seas
+              FROM prod_mena.gold.mena_sports_product_master_view WHERE MATL_CAT = '02' AND MATERIAL IN (SELECT a FROM e) GROUP BY 1)
+        SELECT e.store, COALESCE(m.division, 'NOT SET') AS division, m.yr, m.seas, SUM(e.q) AS qty, SUM(e.cost) AS cost_aed
+        FROM e LEFT JOIN m USING (a) GROUP BY ALL""")
+    return _nums(df, ["qty", "cost_aed"])
+
+
+def flow_totals(run_id: str) -> pd.DataFrame:
+    """Proposed lines and qty per movement type x route (country, from, to), and how much of it needs a person (review).
+    Everything else is pushed by the engine without review."""
+    df = run_sql(f"""
+        SELECT 'IBT' AS movement_type, country, CAST(donor_store AS STRING) AS from_site, CAST(receiver_store AS STRING) AS to_site,
+               UPPER(TRIM(division)) AS division,
+               COUNT(*) AS lines, SUM(recommended_qty) AS qty, COUNT_IF({_IBT_REVIEW}) AS review_lines,
+               SUM(IF({_IBT_REVIEW}, recommended_qty, 0)) AS review_qty
+        FROM {_ibt_src(run_id)} GROUP BY ALL
+        UNION ALL
+        SELECT 'DC_TRANSFER', country, CAST(source AS STRING), CAST(receiver_store AS STRING), UPPER(TRIM(division)),
+               COUNT(*), SUM(recommended_qty),
+               COUNT_IF({_DC_REVIEW}), SUM(IF({_DC_REVIEW}, recommended_qty, 0))
+        FROM {_dc_src(run_id)} WHERE recommended_qty >= 1 GROUP BY ALL""")
+    return _nums(df, ["lines", "qty", "review_lines", "review_qty"])
 
 
 def decision_counts(run_id: str) -> pd.DataFrame:
     df = run_sql(f"""
         SELECT movement_type, status, mgr_decision, COUNT(*) AS n, SUM(qty) AS qty, SUM(proposed_qty) AS proposed
-        FROM {DEC_FQ} WHERE run_id = {_lit(run_id)} GROUP BY ALL""")
+        FROM {DEC_FQ} WHERE run_id = {_lit(run_id)} AND movement_type <> 'RETURN_TO_DC' GROUP BY ALL""")
     return _nums(df, ["n", "qty", "proposed"])
 
 
@@ -126,8 +267,7 @@ def review_queue(run_id: str, movement_type: str) -> pd.DataFrame:
                  parent_article, COALESCE(generic_article_name, article_name) AS name, article, size,
                  donor_store AS from_site, receiver_store AS to_site, CAST(recommended_qty AS INT) AS proposed_qty,
                  ROUND(inventory_cost_aed, 0) AS value_aed,
-                 CONCAT_WS(' · ', CASE WHEN inventory_cost_aed >= {float(REVIEW_MIN_AED)} THEN 'High value' END,
-                                  CASE WHEN recommended_qty >= {int(REVIEW_MIN_QTY)} THEN 'Large qty' END) AS review_reason,
+                 {_IBT_REVIEW_WHY} AS review_reason,
                  CONCAT_WS(' · ', movement_note,
                            CONCAT('giver cover ', ROUND(donor_cover_days, 0), 'd → receiver cover ', ROUND(receiver_cover_days, 0), 'd'),
                            CONCAT('receiver run ', receiver_run_before, ' → ', receiver_run_after, ' sizes'),
@@ -139,19 +279,30 @@ def review_queue(run_id: str, movement_type: str) -> pd.DataFrame:
                  parent_article, generic_article_name AS name, article, size, source AS from_site,
                  receiver_store AS to_site, CAST(recommended_qty AS INT) AS proposed_qty,
                  ROUND(recommended_qty * unit_price_aed, 0) AS value_aed,
-                 CONCAT_WS(' · ', CASE WHEN decision IS NOT NULL THEN 'Full-size top-up' END,
-                                  CASE WHEN recommended_qty * unit_price_aed >= {float(REVIEW_MIN_AED)} THEN 'High value' END,
-                                  CASE WHEN recommended_qty >= {int(REVIEW_MIN_QTY)} THEN 'Large qty' END) AS review_reason,
+                 {_DC_REVIEW_WHY} AS review_reason,
                  CONCAT_WS(' · ', reason, CONCAT('store has ', CAST(store_atp AS INT), ', needs ', CAST(store_need AS INT)),
                            CONCAT('DC has ', CAST(source_available AS INT)),
                            CONCAT(ROUND(demand_rate_day, 2), ' a day')) AS why
           FROM {_dc_src(run_id)} WHERE recommended_qty >= 1 AND {_DC_REVIEW}"""
     df = run_sql(f"""
-        WITH u AS ({body})
-        SELECT u.*, d.status, d.qty AS decided_qty, d.reason, d.decided_by, d.mgr_decision, d.mgr_note
+        WITH u AS ({body}), h AS ({_hier("SELECT article FROM u")})
+        SELECT u.*, d.status, d.qty AS decided_qty, d.reason, d.decided_by, d.mgr_decision, d.mgr_note, img.url AS img,
+               h.division, h.category, h.ah2, h.sport, h.gender
         FROM u LEFT JOIN {DEC_FQ} d ON d.run_id = {rid} AND d.movement_type = u.movement_type AND d.line_key = u.line_key
+        LEFT JOIN h ON h.k = u.article
+        LEFT JOIN (SELECT parent, MAX(url) AS url FROM {FQ}.dim_product_image WHERE url IS NOT NULL GROUP BY parent) img
+          ON img.parent = u.parent_article
         ORDER BY CASE WHEN d.status IS NULL OR d.mgr_decision = 'SENT_BACK' THEN 0 ELSE 1 END, value_aed DESC""")
     return _nums(df, ["proposed_qty", "value_aed", "decided_qty"])
+
+
+def decisions(run_id: str) -> pd.DataFrame:
+    """This run's allocator / manager decisions, one row per line. The only read that repeats after a write: the queue
+    itself (article, route, value, hierarchy) does not change during the day and is cached per run."""
+    df = run_sql(f"""SELECT movement_type, line_key, status, qty AS decided_qty, reason, decided_by, mgr_decision, mgr_note
+                     FROM {DEC_FQ} WHERE run_id = {_lit(run_id)}
+                     QUALIFY ROW_NUMBER() OVER (PARTITION BY movement_type, line_key ORDER BY decided_at DESC) = 1""")
+    return _nums(df, ["decided_qty"])
 
 
 def save_decisions(run_id: str, rows: pd.DataFrame, status: str, reason: str | None, user: str) -> int:
@@ -203,6 +354,9 @@ def undo_decisions(run_id: str, rows: pd.DataFrame) -> None:
 def add_transfer(run_id: str, mt: str, from_site: str, to_site: str, article: str, size: str, qty: int, reason: str,
                  user: str) -> None:
     key = f"{from_site}|{to_site}|{article}|ADDED"
+    # adding the same transfer again replaces the earlier one (two rows with one key broke the Approvals page)
+    run_sql(f"DELETE FROM {DEC_FQ} WHERE run_id = {_lit(run_id)} AND movement_type = {_lit(mt)} AND line_key = {_lit(key)} "
+            f"AND status = 'ADDED'")
     run_sql(f"""INSERT INTO {DEC_FQ} (run_id, movement_type, line_key, article, size, from_site, to_site, proposed_qty, qty,
                 review_reason, status, reason, decided_by, decided_at)
                 VALUES ({_lit(run_id)}, {_lit(mt)}, {_lit(key)}, {_lit(article)}, {_lit(size)}, {_lit(from_site)},
@@ -212,14 +366,34 @@ def add_transfer(run_id: str, mt: str, from_site: str, to_site: str, article: st
 
 # ---------- manager ----------
 def manager_queue(run_id: str) -> pd.DataFrame:
+    """Allocator changes, rejections and additions for the manager, with the engine's side of each line: article name,
+    price per unit, the receiver's stock and daily sales, the engine reason. impact_aed = expected sales over 3 weeks
+    gained (+) or given up (-) if the allocator's call stands (same basis as proposal_value)."""
     df = run_sql(f"""
-        SELECT movement_type, line_key, parent_article, article, size, from_site, to_site, proposed_qty, qty, value_aed,
-               review_reason, status, reason, decided_by, decided_at, mgr_decision, mgr_note, mgr_by
-        FROM {DEC_FQ}
-        WHERE run_id = {_lit(run_id)} AND status IN ('CHANGED', 'REJECTED', 'ADDED')
-        ORDER BY CASE WHEN mgr_decision IS NULL THEN 0 ELSE 1 END,
-                 CASE movement_type WHEN 'FIRST_ALLOCATION' THEN 0 WHEN 'DC_TRANSFER' THEN 1 ELSE 2 END, decided_at""")
-    return _nums(df, ["proposed_qty", "qty", "value_aed"])
+        WITH e AS (
+          SELECT 'IBT' AS mt, CONCAT(donor_store, '|', receiver_store, '|', article) AS lk,
+                 COALESCE(generic_article_name, article_name) AS name,
+                 COALESCE(receiver_net_sales_per_unit, expected_sales_uplift / NULLIF(recommended_qty, 0)) AS per_unit,
+                 receiver_stock AS to_stock, receiver_ros AS to_ros, reason AS engine_reason
+          FROM {_ibt_src(run_id)}
+          UNION ALL
+          SELECT 'DC_TRANSFER', CONCAT(source, '|', receiver_store, '|', article), generic_article_name, unit_price_aed,
+                 store_atp, demand_rate_day, reason
+          FROM {_dc_src(run_id)} WHERE recommended_qty >= 1)
+        SELECT d.movement_type, d.line_key, d.parent_article, d.article, d.size, d.from_site, d.to_site, d.proposed_qty, d.qty,
+               d.value_aed, d.review_reason, d.status, d.reason, d.decided_by, d.decided_at, d.mgr_decision, d.mgr_note, d.mgr_by,
+               e.name, e.per_unit, e.to_stock, e.to_ros, e.engine_reason
+        FROM {DEC_FQ} d LEFT JOIN e ON e.mt = d.movement_type AND e.lk = d.line_key
+        WHERE d.run_id = {_lit(run_id)} AND d.status IN ('CHANGED', 'REJECTED', 'ADDED')
+          AND d.movement_type <> 'RETURN_TO_DC'""")   # a rejected return just stays in store
+    df = _nums(df, ["proposed_qty", "qty", "value_aed", "per_unit", "to_stock", "to_ros"])
+    # impact = expected 3-week sales of the allocator's qty minus those of the proposal (both capped at what the store sells)
+    cap = df["to_ros"] * EXP_DAYS
+    sold = lambda qty: qty.clip(upper=cap).where(cap.notna(), qty)
+    per = df["per_unit"].fillna(df["value_aed"] / df["qty"].where(df["qty"] > 0))      # added lines: their own value
+    df["impact_aed"] = ((sold(df["qty"]) - sold(df["proposed_qty"].fillna(0))) * per).fillna(0)
+    return df.sort_values(["mgr_decision", "impact_aed"], key=lambda c: c.isna() if c.name == "mgr_decision" else c.abs(),
+                          ascending=[False, False]).reset_index(drop=True)
 
 
 def save_manager(run_id: str, rows: pd.DataFrame, decision: str, note: str | None, user: str) -> int:
@@ -237,7 +411,8 @@ def team_progress(run_id: str) -> pd.DataFrame:
     df = run_sql(f"""
         SELECT decided_by, COUNT(*) AS decided, COUNT_IF(status IN ('CHANGED', 'REJECTED', 'ADDED')) AS to_manager,
                MAX(decided_at) AS last_at
-        FROM {DEC_FQ} WHERE run_id = {_lit(run_id)} AND movement_type <> 'FIRST_ALLOCATION' GROUP BY decided_by""")
+        FROM {DEC_FQ} WHERE run_id = {_lit(run_id)} AND movement_type NOT IN ('FIRST_ALLOCATION', 'RETURN_TO_DC')
+        GROUP BY decided_by""")
     return _nums(df, ["decided", "to_manager"])
 
 
@@ -283,7 +458,7 @@ def ready_to_send(run_id: str, country: str | None = None) -> dict:
                      FROM ({_ready_sql(run_id, country)}) GROUP BY GROUPING SETS ((mt), ())""")
     df = _nums(df, ["n", "skus", "qty"])
     tot = df[df["mt"] == "ALL"]
-    g = lambda c: int(tot[c].iloc[0] or 0) if len(tot) else 0
+    g = lambda c: int(tot[c].iloc[0]) if len(tot) and not pd.isna(tot[c].iloc[0]) else 0
     return {"transfers": g("n"), "skus": g("skus"), "qty": g("qty"), "by_type": df[df["mt"] != "ALL"]}
 
 
@@ -294,12 +469,162 @@ def send_to_sap(run_id: str, user: str, country: str | None = None) -> dict:
                        qty, decision, approved_by, {_lit(user)}, current_timestamp()
                 FROM ({_ready_sql(run_id, country)})""")
     df = _nums(run_sql(f"SELECT COUNT(*) AS n, SUM(qty) AS qty FROM {SEND_FQ} WHERE send_id = {_lit(send_id)}"), ["n", "qty"])
-    return {"send_id": send_id, "transfers": int(df["n"].iloc[0] or 0), "qty": int(df["qty"].iloc[0] or 0)}
+    _i = lambda v: 0 if pd.isna(v) else int(v)   # nothing left to send (someone else just sent): SUM is NULL
+    return {"send_id": send_id, "transfers": _i(df["n"].iloc[0]), "qty": _i(df["qty"].iloc[0])}
+
+
+# ---------- return to DC (validation point 5) ----------
+RET_MT = "RETURN_TO_DC"
+_RET_DC = (f"(SELECT country, MIN(dc_site) AS dc_site, MIN(dc_name) AS dc_name FROM {FQ}.cfg_replen_dc "
+           f"WHERE tier = 1 GROUP BY country)")   # return to the country's own tier-1 DC (UAE hub 1D00, KSA 2D22, BAH 3D31)
+
+
+def return_lines(run_id: str) -> pd.DataFrame:
+    """The engine's return-to-DC review list for a run (a donor of that run left with a cut run of a style it no longer
+    sells — what no store took), with the allocator's decision and the DC it returns to. Empty for runs from before
+    the list existed."""
+    try:
+        df = run_sql(f"""
+            WITH r AS (SELECT * FROM {dbio._src('return_to_dc', run_id)}),
+            pn AS (SELECT RT_CONFMAT AS g, MAX(TRIM(regexp_replace(TXTMD, ',[^,]*$', ''))) AS n
+                   FROM prod_mena.gold.mena_sports_product_master_view
+                   WHERE MATL_CAT = '02' AND RT_CONFMAT IN (SELECT generic_article FROM r) GROUP BY RT_CONFMAT),
+            d AS (SELECT * FROM {DEC_FQ} WHERE run_id = {_lit(run_id)} AND movement_type = '{RET_MT}')
+            SELECT '{RET_MT}' AS movement_type, CONCAT(r.store_id, '|', r.article_code) AS line_key, r.country,
+                   CAST(r.store_id AS STRING) AS from_site, r.store_name, r.store_grade, dc.dc_site AS to_site, dc.dc_name,
+                   r.generic_article AS parent_article, pn.n AS style_name, r.article_code AS article, r.product_size AS size,
+                   r.return_qty AS proposed_qty, r.stock_value_at_cost_aed AS value_aed, r.key_sizes_left, r.threshold,
+                   'Cut run, style not selling, no store took it' AS review_reason,
+                   d.status, d.qty AS decided_qty, d.reason, d.decided_by, d.decided_at
+            FROM r LEFT JOIN pn ON pn.g = r.generic_article
+            LEFT JOIN {_RET_DC} dc ON dc.country = r.country
+            LEFT JOIN d ON d.line_key = CONCAT(r.store_id, '|', r.article_code)
+            ORDER BY r.store_id, r.generic_article, r.article_code""")
+    except Exception:
+        return pd.DataFrame()
+    return _nums(df, ["proposed_qty", "value_aed", "key_sizes_left", "threshold", "decided_qty"])
+
+
+def apo_file(run_id: str) -> pd.DataFrame:
+    """Approved return-to-DC lines as an APO upload list: one row per store × article, grouped by store for SAP."""
+    df = run_sql(f"""
+        SELECT d.from_site AS store, d.to_site AS return_to_dc, d.article, d.size, d.parent_article AS style,
+               d.qty, d.decided_by AS approved_by, CAST(d.decided_at AS STRING) AS approved_at, d.run_id
+        FROM {DEC_FQ} d
+        WHERE d.run_id = {_lit(run_id)} AND d.movement_type = '{RET_MT}' AND d.status = 'APPROVED' AND d.qty >= 1
+        ORDER BY d.from_site, d.parent_article, d.article""")
+    return _nums(df, ["qty"])
 
 
 def sent_runs(limit: int = 20) -> pd.DataFrame:
     return run_sql(f"""SELECT run_id, MIN(sent_at) AS first_sent, COUNT(DISTINCT send_id) AS sends, COUNT(*) AS transfers,
                               SUM(qty) AS qty FROM {SEND_FQ} GROUP BY run_id ORDER BY first_sent DESC LIMIT {int(limit)}""")
+
+
+def sap_file(send_id: str) -> pd.DataFrame:
+    """One send as the SAP upload file: one row per transfer line (type, from, to, article, size, qty, approval)."""
+    df = run_sql(f"""SELECT movement_type, from_site, to_site, article, parent_article, size, qty, decision, approved_by,
+                            sent_by, sent_at, run_id, send_id
+                     FROM {SEND_FQ} WHERE send_id = {_lit(send_id)} ORDER BY movement_type, from_site, to_site, article""")
+    df = _nums(df, ["qty"])
+    df["movement_type"] = df["movement_type"].map(TYPE_LABEL).fillna(df["movement_type"])
+    return df
+
+
+# ---------- SAP order upload file (business template: business_inputs_11_dec/SAP_order_upload_format.xlsx) ----------
+SAP_COLS = ["Article No", "Quantity", "Delivery Date", "Supplying Site", "Issuing Sloc", "External PO number", "Batch",
+            "Comments", "Receiving Site", "IBD reference", "Receiving Sloc", "G/L Account", "Cost Center",
+            "Delivery Priority", "Our Reference"]
+SAP_SLOC = "SL01"
+SAP_COMMENT = {"DC_TRANSFER": "NIKE-DC REPLENISHMENT", "IBT": "NIKE-STORE TRANSFER"}   # to confirm with the business
+SAP_DELIVERY_DAYS = 1          # delivery date = send date + 1 day (to confirm)
+HUB_SITES = ["1D00", "1D01"]   # UAE hub: 1D00 first, 1D01 takes what 1D00 cannot cover
+
+
+def _site(x):
+    x = str(x).strip()
+    return int(x) if x.isdigit() else x
+
+
+def sap_upload(send_id: str | None = None, run_id: str | None = None) -> pd.DataFrame:
+    """Sent transfers in the business SAP order upload layout: one row per article x supplying site x receiving site.
+    A DC line is split into the DC sites that supply it: the country's own DC for the primary part, the UAE hub
+    (1D00, then 1D01, by the stock each holds) for the hub part. External PO number = the send id (traceable to the run)."""
+    where = f"send_id = {_lit(send_id)}" if send_id else f"run_id = {_lit(run_id)}"
+    df = run_sql(f"""
+        WITH s AS (SELECT * FROM {SEND_FQ} WHERE {where}),
+        st AS (SELECT store_id, MAX(country) AS country FROM {FQ}.effective_stock GROUP BY store_id),
+        pdc AS (SELECT country, MAX(CASE WHEN tier = 1 AND pool_id <> 'HUB' THEN dc_site END) AS primary_site
+                FROM {FQ}.cfg_replen_dc GROUP BY country),
+        al AS (SELECT store_id, article_code, SUM(alloc_primary) AS ap, SUM(alloc_hub) AS ah FROM (
+                 SELECT store_id, article_code, alloc_primary, alloc_hub FROM {FQ}.replen_final WHERE final_qty >= 1
+                 UNION ALL SELECT store_id, article_code, alloc_primary, alloc_hub FROM {FQ}.fullsize_topup) GROUP BY 1, 2)
+        SELECT s.send_id, s.movement_type, s.from_site, s.to_site, s.article, s.qty, CAST(s.sent_at AS STRING) AS sent_at,
+               pdc.primary_site, al.ap, al.ah
+        FROM s LEFT JOIN st ON st.store_id = s.to_site LEFT JOIN pdc ON pdc.country = st.country
+        LEFT JOIN al ON al.store_id = s.to_site AND al.article_code = s.article AND s.movement_type = 'DC_TRANSFER'
+        ORDER BY s.movement_type, s.to_site, s.article""")
+    if df.empty:
+        return pd.DataFrame(columns=SAP_COLS)
+    df = _nums(df, ["qty", "ap", "ah"])
+    hub_left: dict = {}
+    dc_arts = df.loc[df["movement_type"] == "DC_TRANSFER", "article"].unique().tolist()
+    if dc_arts:
+        try:
+            arts = ", ".join(_lit(a) for a in dc_arts)
+            sites = ", ".join(_lit(x) for x in HUB_SITES)
+            h = run_sql(f"""SELECT article_code, site_code, SUM(atp_qty) AS atp FROM sap_gmg_datalake.bronze.atp_detail
+                            WHERE storage_location = '{SAP_SLOC}' AND site_code IN ({sites}) AND article_code IN ({arts})
+                              AND c_file_date = (SELECT MAX(c_file_date) FROM sap_gmg_datalake.bronze.atp_detail)
+                            GROUP BY 1, 2""")
+            hub_left = {(r.article_code, r.site_code): int(float(r.atp or 0)) for r in h.itertuples()}
+        except Exception:
+            hub_left = {}
+    out = []
+    for r in df.itertuples():
+        q = int(r.qty or 0)
+        if q <= 0:
+            continue
+        if r.movement_type != "DC_TRANSFER":
+            parts = [(r.from_site, q)]
+        else:
+            ap, ah = (0 if pd.isna(r.ap) else int(r.ap)), (0 if pd.isna(r.ah) else int(r.ah))
+            prim = None if pd.isna(r.primary_site) else r.primary_site
+            if not prim:
+                p_q = 0                                             # hub is this country's DC
+            elif ap + ah > 0:
+                p_q = q if ah == 0 else min(q, ap)                  # engine split; a changed qty fills the own DC first
+            else:
+                p_q = 0 if "hub" in str(r.from_site).lower() else q  # added by an allocator / older run: by its label
+            parts, rem = ([(prim, p_q)] if p_q else []), q - p_q
+            for site in HUB_SITES:
+                take = min(rem, max(hub_left.get((r.article, site), 0), 0))
+                if take > 0:
+                    parts.append((site, take)); hub_left[(r.article, site)] -= take; rem -= take
+            if rem > 0:                                             # stock moved since the run: leave it on the first hub site
+                parts = [(s_, n + rem) if s_ == HUB_SITES[0] else (s_, n) for s_, n in parts] \
+                    if any(s_ == HUB_SITES[0] for s_, _ in parts) else parts + [(HUB_SITES[0], rem)]
+        when = pd.to_datetime(r.sent_at, utc=True, errors="coerce")
+        deliv = "" if pd.isna(when) else (when.tz_convert("Asia/Dubai") + pd.Timedelta(days=SAP_DELIVERY_DAYS)).strftime("%d.%m.%Y")
+        for site, n in parts:
+            out.append({"Article No": r.article, "Quantity": int(n), "Delivery Date": deliv, "Supplying Site": _site(site),
+                        "Issuing Sloc": SAP_SLOC, "External PO number": r.send_id, "Batch": None,
+                        "Comments": SAP_COMMENT.get(r.movement_type, "NIKE"), "Receiving Site": _site(r.to_site)})
+    return pd.DataFrame(out).reindex(columns=SAP_COLS)
+
+
+def sap_upload_xlsx(df: pd.DataFrame) -> bytes:
+    """The upload file as .xlsx: one sheet 'Sheet1', the template's 15 headers in row 1, values below."""
+    import io
+    from openpyxl import Workbook
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet("Sheet1")
+    ws.append(SAP_COLS)
+    for row in df.itertuples(index=False):
+        ws.append([None if (v is None or (isinstance(v, float) and pd.isna(v))) else v for v in row])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
 
 
 def sends(run_id: str) -> pd.DataFrame:
@@ -312,7 +637,7 @@ def sends(run_id: str) -> pd.DataFrame:
 def not_sent(run_id: str) -> pd.DataFrame:
     df = run_sql(f"""SELECT movement_type, article, size, from_site, to_site, proposed_qty, status, reason, mgr_decision, mgr_note
                      FROM {DEC_FQ}
-                     WHERE run_id = {_lit(run_id)} AND movement_type <> 'FIRST_ALLOCATION'
+                     WHERE run_id = {_lit(run_id)} AND movement_type NOT IN ('FIRST_ALLOCATION', 'RETURN_TO_DC')
                        AND ((status = 'REJECTED' AND COALESCE(mgr_decision, '') <> 'KEPT')
                             OR mgr_decision = 'SENT_BACK'
                             OR (status IN ('CHANGED', 'ADDED') AND mgr_decision IS NULL))""")
@@ -320,10 +645,10 @@ def not_sent(run_id: str) -> pd.DataFrame:
 
 
 # ---------- first allocation (opening packs) ----------
-_CC = {"UAE": "AE", "KSA": "SA", "KWT": "KW", "QTR": "QA", "BAH": "BH", "OMN": "OM"}
+_CC = {"UAE": "AE", "KSA": "SA", "KWT": "KW", "QTR": "QA", "BAH": "BH", "OMN": "OM", "EGY": "EG"}
 
 
-CC_NAME = {"AE": "UAE", "SA": "KSA", "KW": "Kuwait", "QA": "Qatar", "BH": "Bahrain", "OM": "Oman"}
+CC_NAME = {"AE": "UAE", "SA": "KSA", "KW": "Kuwait", "QA": "Qatar", "BH": "Bahrain", "OM": "Oman", "EG": "Egypt"}
 
 
 def country_codes(countries: list) -> list:
@@ -365,7 +690,34 @@ def fa_summary(country) -> dict:
     return d
 
 
-SEASON_NAME = {"SPRG": "Spring", "SUMR": "Summer", "FALL": "Fall", "HOLI": "Holiday"}
+def fa_hier_totals(countries: list) -> pd.DataFrame:
+    """Opening packs per country (NULL = all given countries) x hierarchy, SKU (child) level: skus packed, all_skus
+    (packed or in a pack that needs you), need_skus, pack qty. Same definitions as fa_summary, sliceable by hierarchy."""
+    cin = ", ".join(_lit(c) for c in countries)
+    df = run_sql(f"""
+        WITH p AS (SELECT country, parent, review, run_id FROM {FQ}.nl_pack_country WHERE country IN ({cin})),
+        d AS (SELECT line_key FROM {DEC_FQ} WHERE movement_type = 'FIRST_ALLOCATION' AND status = 'APPROVED'
+              AND run_id IN (SELECT DISTINCT run_id FROM p)),
+        np AS (SELECT p.country, p.parent FROM p LEFT JOIN d ON d.line_key = CONCAT(p.country, '|', p.parent)
+               WHERE p.review <> '' AND d.line_key IS NULL),
+        o AS (SELECT o.country, o.art, SUM(o.pack_qty) AS q FROM {FQ}.nl_opening_pack o
+              JOIN p ON p.country = o.country AND p.parent = o.parent WHERE o.pack_qty > 0 GROUP BY o.country, o.art),
+        nk AS (SELECT DISTINCT np.country, m.MATERIAL AS art FROM np
+               JOIN prod_mena.gold.mena_sports_product_master_view m ON m.RT_CONFMAT = np.parent AND m.MATL_CAT = '02'),
+        g AS (SELECT COALESCE(o.country, nk.country) AS country, COALESCE(o.art, nk.art) AS art, COALESCE(o.q, 0) AS q,
+                     nk.art IS NOT NULL AS need
+              FROM o FULL OUTER JOIN nk ON nk.country = o.country AND nk.art = o.art),
+        h AS ({_hier("SELECT art FROM g")})
+        SELECT country, h.division, h.category, h.ah2, h.sport, h.gender,
+               COUNT(DISTINCT IF(q > 0, art, NULL)) AS skus, COUNT(DISTINCT art) AS all_skus,
+               COUNT(DISTINCT IF(need, art, NULL)) AS need_skus, SUM(q) AS pack
+        FROM g LEFT JOIN h ON h.k = g.art
+        GROUP BY GROUPING SETS ((country, h.division, h.category, h.ah2, h.sport, h.gender),
+                               (h.division, h.category, h.ah2, h.sport, h.gender))""")
+    return _nums(df, ["skus", "all_skus", "need_skus", "pack"])
+
+
+# SAP season codes -> position in the year; carry-forward (xxCF) belongs to the same season. CORE / YEAR = all-year.
 
 
 def _dc_sites(country: str) -> str:
@@ -378,8 +730,8 @@ def dc_name(country: str) -> str:
     return str(df["s"].iloc[0]) if len(df) else ""
 
 
-def fa_articles(country: str, which: str, search: str = "", limit: int = 400) -> pd.DataFrame:
-    """Opening packs for one country, with season/year (article master) and stock already at the country's DC."""
+def fa_articles(country: str, which: str, search: str = "", limit: int = 10000) -> pd.DataFrame:
+    """Opening packs for one country, with season/year and hierarchy (article master) and stock already at the country's DC."""
     where = [f"p.country = {_lit(country)}"]
     if which == "need":
         where.append("p.review <> '' AND d.status IS NULL")
@@ -389,17 +741,20 @@ def fa_articles(country: str, which: str, search: str = "", limit: int = 400) ->
         s = search.upper().replace("'", "''")
         where.append(f"(UPPER(p.parent) LIKE '%{s}%' OR UPPER(p.name) LIKE '%{s}%')")
     df = run_sql(f"""
-        WITH p0 AS (
+        WITH hp AS ({_hier(f"SELECT parent FROM {FQ}.nl_pack_country WHERE country = {_lit(country)}", "RT_CONFMAT")}),
+        p0 AS (
           SELECT p.parent, p.name, p.buy_qty, p.buy_source, p.units_13w, p.units_p80, p.demand_3w, p.pack_units,
                  p.reserve_units, p.stores_ranged,
-                 p.stores_eligible, p.status, p.review, p.confidence, p.run_id, d.status AS decision, d.decided_by
+                 p.stores_eligible, p.status, p.review, p.confidence, p.run_id, d.status AS decision, d.decided_by,
+                 hp.division, hp.category, hp.ah2, hp.sport, hp.gender
           FROM {FQ}.nl_pack_country p
           LEFT JOIN {DEC_FQ} d ON d.movement_type = 'FIRST_ALLOCATION' AND d.line_key = CONCAT(p.country, '|', p.parent)
                                AND d.run_id = p.run_id
+          LEFT JOIN hp ON hp.k = p.parent
           WHERE {' AND '.join(where)}
           ORDER BY CASE WHEN p.review <> '' AND d.status IS NULL THEN 0 ELSE 1 END, p.buy_qty DESC
           LIMIT {int(limit)}),
-        ch AS (SELECT MATERIAL AS art, RT_CONFMAT AS parent, RT_SEAYR AS yr, `/BIC/ZCHSEASON` AS seas
+        ch AS (SELECT MATERIAL AS art, RT_CONFMAT AS parent, RT_SEAYR AS yr, UPPER(TRIM(RF_SEASON)) AS seas
                FROM prod_mena.gold.mena_sports_product_master_view
                WHERE MATL_CAT = '02' AND RT_CONFMAT IN (SELECT parent FROM p0)),
         sea AS (SELECT parent, MAX(yr) AS yr, MAX(seas) AS seas, COUNT(DISTINCT art) AS skus FROM ch GROUP BY parent),
@@ -408,19 +763,30 @@ def fa_articles(country: str, which: str, search: str = "", limit: int = 400) ->
                 FROM sap_gmg_datalake.bronze.atp_detail a JOIN ch ON ch.art = a.article_code
                 WHERE a.c_file_date = (SELECT d FROM snap) AND a.storage_location = 'SL01'
                   AND a.site_code IN ({_dc_sites(country)}) GROUP BY ch.parent)
-        SELECT p0.*, sea.yr, sea.seas, sea.skus, COALESCE(dcs.dc_now, 0) AS dc_now
+        SELECT p0.*, sea.yr, sea.seas, sea.skus, COALESCE(dcs.dc_now, 0) AS dc_now,
+               COALESCE(ls.image_data_uri, ti.img) AS img, ls.intro_date, ls.rrp_aed
         FROM p0 LEFT JOIN sea USING (parent) LEFT JOIN dcs USING (parent)
+        LEFT JOIN {FQ}.nl_line_sheet ls USING (parent)
+        LEFT JOIN (SELECT parent, MAX(image_data_uri) AS img FROM {FQ}.nl_target_images GROUP BY parent) ti USING (parent)
         ORDER BY CASE WHEN p0.review <> '' AND p0.decision IS NULL THEN 0 ELSE 1 END, p0.buy_qty DESC""")
     df = _nums(df, ["buy_qty", "units_13w", "units_p80", "demand_3w", "pack_units", "reserve_units", "stores_ranged",
                     "stores_eligible", "skus", "dc_now"])
-    df["season"] = [f"{SEASON_NAME.get(str(x), x or '')} {y or ''}".strip() for x, y in zip(df["seas"], df["yr"])]
+    df["season"] = [f"{x or ''} {y or ''}".strip() for x, y in zip(df["seas"], df["yr"])]   # raw SAP code, e.g. SPRG 2027
     return df
 
 
 def fa_detail(parent: str) -> dict:
     """Forecast, image and look-alikes (with images) for one new article."""
-    f = run_sql(f"""SELECT f.*, COALESCE(f.url, i.url) AS img, m.url AS model_img, m.parent AS model_img_parent
+    f = run_sql(f"""SELECT f.*, COALESCE(ls.image_data_uri, ti.img, f.url, i.url) AS img,
+                           CASE WHEN ls.image_data_uri IS NOT NULL THEN 'Nike SP27 catalogue'
+                                WHEN ti.img IS NOT NULL THEN 'SP27 Beacon assortment deck'
+                                WHEN COALESCE(f.url, i.url) IS NOT NULL THEN 'Product image library' END AS img_source,
+                           ls.intro_date, ls.exit_date, ls.rrp_aed, ls.franchise, ls.family, ls.benefit, ls.colors,
+                           m.url AS model_img, m.parent AS model_img_parent
                     FROM {FQ}.nl_forecast f
+                    LEFT JOIN {FQ}.nl_line_sheet ls ON ls.parent = f.parent
+                    LEFT JOIN (SELECT parent, MAX(image_data_uri) AS img FROM {FQ}.nl_target_images GROUP BY parent) ti
+                      ON ti.parent = f.parent
                     LEFT JOIN (SELECT parent, MAX(url) AS url FROM {FQ}.dim_product_image WHERE url IS NOT NULL GROUP BY parent) i
                       ON i.parent = f.parent
                     LEFT JOIN (SELECT SPLIT(parent, '-')[0] AS model, MAX(parent) AS parent, MAX(url) AS url
@@ -515,16 +881,17 @@ def size_rules() -> pd.DataFrame:
 
 
 def change_log(limit_per_table: int = 6) -> pd.DataFrame:
-    out = []
-    for t in ["cfg_store_grade", "cfg_size_curve", "cfg_scalar_params", "cfg_replen_params", "cfg_guardrails"]:
+    def one(t):
         try:
             h = run_sql(f"""SELECT timestamp, operation, userName, operationMetrics['numOutputRows'] AS rows_written
                             FROM (DESCRIBE HISTORY {FQ}.{t}) WHERE operation IN ('WRITE', 'CREATE OR REPLACE TABLE AS SELECT',
                             'MERGE', 'UPDATE', 'DELETE') ORDER BY version DESC LIMIT {int(limit_per_table)}""")
             h["table"] = t
-            out.append(h)
+            return h
         except Exception:
-            pass
+            return None
+    out = [h for h in dbio.par(*[(one, t) for t in ["cfg_store_grade", "cfg_size_curve", "cfg_scalar_params",
+                                                     "cfg_replen_params", "cfg_guardrails"]]) if h is not None]
     if not out:
         return pd.DataFrame()
     df = pd.concat(out, ignore_index=True)
@@ -609,3 +976,250 @@ def coverage_gap() -> pd.DataFrame:
         FROM gap LEFT JOIN pm ON pm.a = gap.a LEFT JOIN sl ON sl.a = gap.a LEFT JOIN fa ON fa.a = gap.a
         GROUP BY 1""")
     return _nums(df, ["skus", "qty"])
+
+
+# ---------- one transfer: how the recommended qty was reached ----------
+def transfer_detail(run_id: str, movement_type: str, line_key: str) -> dict:
+    """Every engine figure behind one recommended transfer (IBT or DC transfer), plus the run's cover settings."""
+    k = _lit(line_key)
+    if movement_type == "IBT":
+        df = run_sql(f"""SELECT * FROM {_ibt_src(run_id)} WHERE CONCAT(donor_store, '|', receiver_store, '|', article) = {k}""")
+    else:
+        df = run_sql(f"""SELECT * FROM {_dc_src(run_id)} WHERE CONCAT(source, '|', receiver_store, '|', article) = {k}""")
+    d = df.iloc[0].to_dict() if len(df) else {}
+    cfg = run_sql(f"SELECT param_name, param_value FROM {FQ}.run_config UNION ALL "
+                  f"SELECT param_name, param_value FROM {FQ}.cfg_replen_params")
+    d["_cfg"] = dict(zip(cfg["param_name"], cfg["param_value"]))
+    return d
+
+
+def _f(x, nd=1):
+    try:
+        return round(float(x), nd)
+    except Exception:
+        return None
+
+
+def ai_assess(movement_type: str, d: dict, store_from: str, store_to: str) -> dict:
+    """AI assist: Approve / Change / Reject in one sentence, from the transfer's own figures. Falls back to a rule
+    when the model endpoint is not reachable from the app."""
+    if movement_type == "IBT":
+        facts = (f"Store-to-store transfer of {_f(d.get('recommended_qty'), 0)} units, {d.get('generic_article_name')} size {d.get('size')}. "
+                 f"Giver {store_from}: {_f(d.get('donor_stock'), 0)} on hand, sells {_f(d.get('donor_ros'), 2)}/day "
+                 f"({_f(d.get('donor_cover_days'), 0)} days cover). Receiver {store_to}: {_f(d.get('receiver_stock'), 0)} on hand, "
+                 f"{_f(d.get('receiver_intransit'), 0)} in transit, sells {_f(d.get('receiver_ros'), 2)}/day, cover after the move "
+                 f"{_f(d.get('receiver_cover_post_move'), 0)} days. Size run at receiver after: {d.get('receiver_size_status_post_move')}. "
+                 f"Engine note: {d.get('movement_note')}.")
+        cover_after = _f(d.get("receiver_cover_post_move"), 0)
+    else:
+        rate = float(d.get("demand_rate_day") or 0)
+        after = float(d.get("store_atp_after") or 0)
+        cover_after = round(after / rate, 0) if rate > 0 else None
+        facts = (f"DC-to-store transfer of {_f(d.get('recommended_qty'), 0)} units, {d.get('generic_article_name')} size {d.get('size')} "
+                 f"to {store_to}. Store has {_f(d.get('store_atp'), 0)} on hand and {_f(d.get('store_intransit'), 0)} in transit, "
+                 f"sells {_f(rate, 2)}/day, target cover {_f(d.get('protection_window'), 0)} days, display floor "
+                 f"{_f(d.get('presentation_floor'), 0)}. DC has {_f(d.get('source_available'), 0)}. Reason code {d.get('reason')}. "
+                 f"Cover after the transfer: {cover_after} days.")
+    prompt = ("You assist a retail stock allocator at GMG (Nike stores, Middle East). Using only these figures, recommend "
+              "Approve, Change (give the qty) or Reject. Answer in at most 25 words, plain English, starting with the verdict "
+              "and citing one or two of the numbers.\n\n" + facts)
+    try:
+        from databricks.sdk.service.serving import ChatMessage, ChatMessageRole
+        r = dbio.get_client().serving_endpoints.query(
+            name="databricks-gpt-5-4-mini", messages=[ChatMessage(role=ChatMessageRole.USER, content=prompt)], max_tokens=120)
+        txt = r.choices[0].message.content
+        txt = txt if isinstance(txt, str) else " ".join(x.get("text", "") for x in txt if isinstance(x, dict))
+        return {"text": txt.strip(), "source": "AI · databricks-gpt-5-4-mini"}
+    except Exception as e:
+        if cover_after is not None and cover_after > 60:
+            v = f"Change: cover after the transfer would be {cover_after:.0f} days, well above the target."
+        elif cover_after is not None and cover_after < 3:
+            v = f"Approve: the store would still have only {cover_after:.0f} days of cover."
+        else:
+            v = f"Approve: the transfer brings cover to about {cover_after if cover_after is not None else '—'} days."
+        return {"text": v, "source": f"rule (AI endpoint unavailable: {str(e)[:60]})"}
+
+
+# ---------- executive: money KPIs and opportunity ideas ----------
+# Estimates are deliberately simple and shown with their assumptions. Retail price = cost x the division's actual
+# markup this year (net sales / cost of the same units, from replen_demand).
+OPP_ASSUMPTIONS = {     # all on the 3-week horizon; sell-through pro-rated from 40% in 4 wks, 60% in 6, 40% in 8, 50% in 8
+    "MARKDOWN": dict(discount=0.30, sell_through=0.30, weeks=3),
+    "LIQUIDATE": dict(discount=0.50, sell_through=0.30, weeks=3),
+    "ALLOCATE": dict(discount=0.00, sell_through=0.15, weeks=3),
+    "REPLENISH": dict(discount=0.00, sell_through=0.19, weeks=3),
+}
+
+
+def exec_kpis(run_id: str) -> dict:
+    """Today's moves at 3-week expected sales (same basis as the manager page); slow stock freed at cost."""
+    df = run_sql(f"""
+        WITH u AS ({_lines_sql(run_id)})
+        SELECT SUM(IF(movement_type = 'IBT', exp_aed, 0)) AS ibt_uplift, SUM(IF(movement_type = 'DC_TRANSFER', exp_aed, 0)) AS dc_value,
+               SUM(IF(movement_type = 'IBT' AND reason IN ('DEAD', 'SLOW_MOVING'), cost_aed, 0)) AS ibt_unlocked_cost FROM u""")
+    return {k: float(v or 0) for k, v in df.iloc[0].to_dict().items()} if len(df) else {}
+
+
+def exec_moves(run_id: str) -> pd.DataFrame:
+    """Today's moves by hierarchy, one row per lever x hierarchy: IBT and DC transfer at 3-week expected sales, slow stock
+    freed at cost (IBT out of dead / slow stores). Adds up to exec_kpis."""
+    df = run_sql(f"""
+        WITH l AS ({_lines_sql(run_id)}),
+        u AS (SELECT movement_type AS lever, article AS a, qty AS q, exp_aed AS v FROM l
+              UNION ALL
+              SELECT 'SLOW_FREED', article, qty, cost_aed FROM l WHERE movement_type = 'IBT' AND reason IN ('DEAD', 'SLOW_MOVING')),
+        h AS ({_hier("SELECT a FROM u")})
+        SELECT lever, h.division, h.category, h.ah2, h.sport, h.gender, h.season,
+               COUNT(DISTINCT u.a) AS skus, SUM(q) AS qty, SUM(v) AS value_aed
+        FROM u LEFT JOIN h ON h.k = u.a GROUP BY ALL""")
+    return _nums(df, ["skus", "qty", "value_aed"])
+
+
+def exec_opportunities() -> pd.DataFrame:
+    """One row per idea x hierarchy: SKUs, qty, cost tied up, estimated revenue (and the assumptions behind it).
+    Sum over the hierarchy for the idea totals (an article has one hierarchy, so SKUs add up)."""
+    md, lq, al, rp = (OPP_ASSUMPTIONS[k] for k in ("MARKDOWN", "LIQUIDATE", "ALLOCATE", "REPLENISH"))
+    df = run_sql(f"""
+        WITH pmx AS (SELECT MATERIAL AS a, MAX(RT_CONFMAT) AS parent, MAX(RF_BNDID) AS brand, MAX(TRIM(`/BIC/ZRWGH2_T`)) AS division,
+                            MAX(RT_SEAYR) AS yr
+                     FROM prod_mena.gold.mena_sports_product_master_view WHERE MATL_CAT = '02' GROUP BY MATERIAL),
+        mk AS (SELECT pmx.division, SUM(r.net_per_unit_aed * r.demand_units) / SUM(r.unit_cost_aed * r.demand_units) AS markup
+               FROM {FQ}.replen_demand r JOIN pmx ON pmx.a = r.article_code
+               WHERE r.demand_units > 0 AND r.unit_cost_aed > 0 AND r.net_per_unit_aed > 0 GROUP BY pmx.division),
+        stores AS (SELECT DISTINCT store_id, country FROM {FQ}.effective_stock),
+        snap AS (SELECT MAX(c_file_date) AS d FROM sap_gmg_datalake.bronze.atp_detail),
+        cost AS (SELECT article_code AS a, MAX(unit_cost_aed) AS c FROM sap_gmg_datalake.bronze.atp_detail
+                 WHERE c_file_date = (SELECT d FROM snap) AND unit_cost_aed > 0 GROUP BY article_code),
+        -- 1. markdown: store stock of styles with no sale anywhere in that country in 90 days (not new to the store)
+        sold AS (SELECT DISTINCT st.country, pmx.parent
+                 FROM sap_gmg_datalake.silver.fct_sap_sales_detail_v s JOIN stores st ON st.store_id = s.site_code
+                 JOIN pmx ON pmx.a = s.variant_article_code
+                 WHERE s.txn_date > current_date() - INTERVAL 90 DAYS AND s.txn_qty > 0 AND s.distr_channel IN ('10', '20')),
+        md AS (SELECT 'MARKDOWN' AS idea, e.article_code AS a, e.effective_stock AS q, e.effective_stock * e.unit_cost_aed AS cost,
+                      e.effective_stock * e.unit_cost_aed * COALESCE(mk.markup, 2.5) AS retail
+               FROM {FQ}.effective_stock e JOIN pmx ON pmx.a = e.article_code LEFT JOIN mk ON mk.division = pmx.division
+               LEFT ANTI JOIN sold ON sold.country = e.country AND sold.parent = pmx.parent
+               LEFT ANTI JOIN (SELECT store_id, article_code FROM {FQ}.stock_classified WHERE classification = 'NEW_TO_STORE') n
+                 ON n.store_id = e.store_id AND n.article_code = e.article_code
+               WHERE e.effective_stock > 0),
+        -- 2-4. Nike-family DC stock that no Nike store holds or sells
+        stk AS (SELECT DISTINCT article_code AS a FROM {FQ}.effective_stock WHERE effective_stock > 0),
+        dem AS (SELECT DISTINCT article_code AS a FROM {FQ}.replen_demand),
+        nike90 AS (SELECT DISTINCT s.variant_article_code AS a FROM sap_gmg_datalake.silver.fct_sap_sales_detail_v s
+                   JOIN stores st ON st.store_id = s.site_code
+                   WHERE s.txn_date > current_date() - INTERVAL 180 DAYS AND s.txn_qty > 0),
+        any180 AS (SELECT DISTINCT variant_article_code AS a FROM sap_gmg_datalake.silver.fct_sap_sales_detail_v
+                   WHERE txn_date > current_date() - INTERVAL 180 DAYS AND txn_qty > 0),
+        gap AS (SELECT d.article_code AS a, SUM(d.pool_atp) AS q FROM {FQ}.dc_pool_stock d JOIN pmx ON pmx.a = d.article_code
+                WHERE d.pool_atp > 0 AND pmx.brand IN (SELECT brand_id FROM {FQ}.cfg_brand_mapping WHERE is_nike)
+                  AND d.article_code NOT IN (SELECT a FROM stk) AND d.article_code NOT IN (SELECT a FROM dem)
+                GROUP BY d.article_code),
+        dcgrn AS (SELECT Material AS a, MIN(First_GRN_Date) AS first_dc FROM prod_mena.gold.sports_store_and_warehouse_grn_dates
+                  WHERE Location IN (SELECT DISTINCT dc_site FROM {FQ}.cfg_replen_dc) GROUP BY Material),
+        -- allocate only fresh DC stock (received in the last 90 days); 90+ days at the DC with no sale anywhere is clearance
+        g2 AS (SELECT CASE WHEN pmx.yr < '2026' THEN 'LIQUIDATE'
+                           WHEN gap.a IN (SELECT a FROM nike90) THEN 'REPLENISH'
+                           WHEN gap.a IN (SELECT a FROM any180) THEN NULL
+                           WHEN g.first_dc IS NULL OR g.first_dc >= current_date() - INTERVAL 90 DAYS THEN 'ALLOCATE'
+                           ELSE 'LIQUIDATE' END AS idea,
+                      gap.a, gap.q, gap.q * COALESCE(cost.c, 0) AS cost, gap.q * COALESCE(cost.c, 0) * COALESCE(mk.markup, 2.5) AS retail
+               FROM gap JOIN pmx ON pmx.a = gap.a LEFT JOIN cost ON cost.a = gap.a LEFT JOIN mk ON mk.division = pmx.division
+               LEFT JOIN dcgrn g ON g.a = gap.a),
+        allx AS (SELECT * FROM md UNION ALL SELECT * FROM g2 WHERE idea IS NOT NULL),
+        h AS ({_hier("SELECT a FROM allx")})
+        SELECT idea, h.division, h.category, h.ah2, h.sport, h.gender, h.season,
+               COUNT(DISTINCT allx.a) AS skus, SUM(q) AS qty, SUM(cost) AS cost_aed, SUM(retail) AS retail_aed
+        FROM allx LEFT JOIN h ON h.k = allx.a GROUP BY ALL""")
+    df = _nums(df, ["skus", "qty", "cost_aed", "retail_aed"])
+    est = {"MARKDOWN": (1 - md["discount"]) * md["sell_through"], "LIQUIDATE": (1 - lq["discount"]) * lq["sell_through"],
+           "ALLOCATE": al["sell_through"], "REPLENISH": rp["sell_through"]}
+    df["est_revenue_aed"] = df.apply(lambda r: r["retail_aed"] * est.get(r["idea"], 0), axis=1)
+    return df
+
+
+SEASON_START = {"SPRG": 1, "SUMR": 4, "FALL": 7, "HOLI": 10, "SPCF": 1, "SUCF": 4, "FACF": 7, "HOCF": 10}   # no hard launch dates yet: an article lands at its season start
+
+
+def exec_allocation(countries: list) -> pd.DataFrame:
+    """Opening packs the engine recommends (pack qty > 0), by launch month. Launch = the article's retail intro date in Nike's
+    SP27 catalogue; articles not in it land at season start (Spring Jan, Summer Apr, Fall Jul, Holiday Oct). Value at AED
+    retail: the catalogue price, else the forecast list price x the catalogue / list-price ratio of the same division."""
+    cin = ", ".join(_lit(c) for c in countries)
+    launch = " ".join(f"WHEN '{k}' THEN {v}" for k, v in SEASON_START.items())
+    df = run_sql(f"""
+        WITH o AS (SELECT country, store, parent, art, pack_qty FROM {FQ}.nl_opening_pack WHERE pack_qty > 0 AND country IN ({cin})),
+        m AS (SELECT MATERIAL AS art, MAX(RT_SEAYR) AS yr, MAX(UPPER(TRIM(RF_SEASON))) AS seas
+              FROM prod_mena.gold.mena_sports_product_master_view
+              WHERE MATL_CAT = '02' AND MATERIAL IN (SELECT art FROM o) GROUP BY MATERIAL),
+        fx AS (SELECT f.division, percentile(ls.rrp_aed / f.rrp, 0.5) AS r
+               FROM {FQ}.nl_line_sheet ls JOIN {FQ}.nl_forecast f USING (parent)
+               WHERE ls.rrp_aed > 0 AND f.rrp > 0 GROUP BY f.division),
+        px AS (SELECT f.parent, COALESCE(ls.rrp_aed, f.rrp * fx.r) AS aed, ls.intro_date, ls.parent IS NOT NULL AS in_cat
+               FROM {FQ}.nl_forecast f LEFT JOIN {FQ}.nl_line_sheet ls USING (parent) LEFT JOIN fx USING (division)),
+        rv AS (SELECT DISTINCT country, parent FROM {FQ}.nl_pack_country WHERE review <> ''),
+        x AS (SELECT o.*, COALESCE(px.intro_date, make_date(CAST(m.yr AS INT), CASE m.seas {launch} END, 1), DATE'2027-01-01') AS launch,
+                     o.pack_qty * px.aed AS retail, rv.parent IS NOT NULL AS review, COALESCE(px.in_cat, FALSE) AS in_cat
+              FROM o LEFT JOIN m USING (art) LEFT JOIN px USING (parent)
+              LEFT JOIN rv ON rv.country = o.country AND rv.parent = o.parent)
+        SELECT GREATEST(trunc(launch, 'MM'), trunc(current_date(), 'MM')) AS launch, COUNT(DISTINCT art) AS skus,
+               COUNT(DISTINCT parent) AS articles, SUM(pack_qty) AS qty, SUM(retail) AS retail_aed, COUNT(DISTINCT store) AS stores,
+               COUNT(DISTINCT IF(review, art, NULL)) AS review_skus, SUM(IF(review, pack_qty, 0)) AS review_qty,
+               SUM(IF(in_cat, pack_qty, 0)) AS catalogue_qty
+        FROM x GROUP BY 1 ORDER BY 1""")
+    df = _nums(df, ["skus", "articles", "qty", "retail_aed", "stores", "review_skus", "review_qty", "catalogue_qty"])
+    df["launch"] = pd.to_datetime(df["launch"], errors="coerce")
+    return df
+
+
+def rebuy_signal() -> dict:
+    """Store x sizes that need stock now while the DC has none: units needed x the store's net price."""
+    df = run_sql(f"""
+        SELECT COUNT(*) AS lines, COUNT(DISTINCT n.article) AS skus, SUM(n.store_need) AS qty,
+               SUM(n.store_need * d.net_per_unit_aed) AS value
+        FROM {FQ}.replen_not_replenished n
+        JOIN {FQ}.replen_demand d ON d.store_id = n.receiver_store AND d.article_code = n.article
+        WHERE n.not_replenished_reason = 'NO_DC_STOCK' AND n.store_need > 0""")
+    return {k: float(v or 0) for k, v in df.iloc[0].to_dict().items()} if len(df) else {}
+
+
+def sp27_image_coverage() -> dict:
+    df = run_sql(f"""SELECT COUNT(DISTINCT f.parent) AS articles,
+                            COUNT(DISTINCT CASE WHEN ls.image_data_uri IS NOT NULL OR ti.parent IS NOT NULL THEN f.parent END) AS with_image,
+                            COUNT(DISTINCT ls.parent) AS line_sheet
+                     FROM {FQ}.nl_forecast f
+                     LEFT JOIN {FQ}.nl_line_sheet ls ON ls.parent = f.parent
+                     LEFT JOIN (SELECT DISTINCT parent FROM {FQ}.nl_target_images) ti ON ti.parent = f.parent""")
+    return {k: int(float(v or 0)) for k, v in df.iloc[0].to_dict().items()} if len(df) else {}
+
+
+# ---------- executive: the universe we operate in ----------
+def exec_universe() -> dict:
+    """Stock in Nike stores and Nike-family stock in the DC pools, by country / pool and season year; plus the store network."""
+    stock_sql = f"""
+        WITH pm AS (SELECT MATERIAL AS a, MAX(RF_BNDID) AS brand, MAX(RT_SEAYR) AS yr
+                    FROM prod_mena.gold.mena_sports_product_master_view WHERE MATL_CAT = '02' GROUP BY MATERIAL),
+        snap AS (SELECT MAX(c_file_date) AS d FROM sap_gmg_datalake.bronze.atp_detail),
+        cost AS (SELECT article_code AS a, MAX(unit_cost_aed) AS c FROM sap_gmg_datalake.bronze.atp_detail
+                 WHERE c_file_date = (SELECT d FROM snap) AND unit_cost_aed > 0 GROUP BY article_code),
+        u AS (SELECT 'Stores' AS loc, e.country AS grp, e.article_code AS a, e.effective_stock AS q,
+                     e.effective_stock * e.unit_cost_aed AS cost, e.store_id
+              FROM {FQ}.effective_stock e WHERE e.effective_stock > 0
+              UNION ALL
+              SELECT 'DC', d.pool_id, d.article_code, d.pool_atp, d.pool_atp * COALESCE(cost.c, 0), NULL
+              FROM {FQ}.dc_pool_stock d JOIN pm ON pm.a = d.article_code LEFT JOIN cost ON cost.a = d.article_code
+              WHERE d.pool_atp > 0 AND pm.brand IN (SELECT brand_id FROM {FQ}.cfg_brand_mapping WHERE is_nike))
+        SELECT u.loc, u.grp, CASE WHEN pm.yr >= '2027' THEN 'Spring 2027 · new' WHEN pm.yr = '2026' THEN '2026'
+                                  WHEN pm.yr < '2026' THEN '2025 or older' ELSE 'No season' END AS season,
+               COUNT(DISTINCT u.a) AS skus, SUM(u.q) AS qty, SUM(u.cost) AS cost_aed, COUNT(DISTINCT u.store_id) AS stores
+        FROM u LEFT JOIN pm ON pm.a = u.a GROUP BY ALL"""
+    net_sql = f"""
+        SELECT g.country, g.grade, COUNT(*) AS stores, COUNT(e.store_id) AS with_stock
+        FROM {FQ}.cfg_store_grade g LEFT JOIN (SELECT DISTINCT store_id FROM {FQ}.effective_stock) e ON e.store_id = g.store_code
+        GROUP BY ALL"""
+    dcs_sql = f"""SELECT pool_id, CONCAT_WS(' + ', SORT_ARRAY(COLLECT_SET(dc_site))) AS sites,
+                             CONCAT_WS(', ', SORT_ARRAY(COLLECT_SET(IF(tier = 1, country, NULL)))) AS serves
+                      FROM {FQ}.cfg_replen_dc GROUP BY pool_id"""
+    stock, net, dcs = dbio.par((run_sql, stock_sql), (run_sql, net_sql), (run_sql, dcs_sql))
+    stock = _nums(stock, ["skus", "qty", "cost_aed", "stores"])
+    net = _nums(net, ["stores", "with_stock"])
+    return {"stock": stock, "network": net, "dcs": dcs}

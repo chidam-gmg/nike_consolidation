@@ -42,6 +42,19 @@ if CATEGORY != "ALL":
     print(f"Category scope: {_n} articles")
 def in_scope(col):   # SQL predicate fragment restricting an article column to the run's category scope
     return "" if CATEGORY == "ALL" else f"AND {col} IN (SELECT article_code FROM {FQ}.run_article_scope)"
+# Nike brands only (business 12 Dec, dev): the engine universe keeps articles whose brand is a Nike brand in
+# cfg_brand_mapping (Nike, Jordan, SB, Golf, Swim, Underwear ...). Non-Nike items in Nike stores (shoe care, gift cards) are
+# left out of every movement. Other banners (SSS ...) come later with their own priority rules. Switch: NIKE_BRANDS_ONLY.
+_BR = ({r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_business_rules").collect()}
+       if spark.catalog.tableExists(f"{FQ}.cfg_business_rules") else {})
+NIKE_ONLY = (_BR.get("NIKE_BRANDS_ONLY", "N").strip().upper() == "Y")
+def nike_only(col):
+    return f"AND {col} IN (SELECT article_code FROM {FQ}.run_nike_articles)" if NIKE_ONLY else ""
+if NIKE_ONLY:
+    spark.sql(f"""CREATE OR REPLACE TABLE {FQ}.run_nike_articles AS
+                  SELECT DISTINCT p.MATERIAL AS article_code FROM prod_mena.gold.mena_sports_product_master_view p
+                  JOIN {FQ}.cfg_brand_mapping b ON b.brand_id = p.RF_BNDID AND b.is_nike""")
+print(f"NIKE_BRANDS_ONLY={NIKE_ONLY}")
 
 # COMMAND ----------
 spark.sql(f"""
@@ -102,19 +115,20 @@ SELECT s.country, e.store_id, s.store_name, s.bu, s.store_grade,
 FROM eff e
 JOIN stores  s ON e.store_id     = s.store_id
 JOIN art_dim d ON e.article_code = d.article_code
-WHERE 1 = 1 {in_scope('e.article_code')}
+WHERE 1 = 1 {in_scope('e.article_code')} {nike_only('e.article_code')}
 """)
 
 # COMMAND ----------
 # WAREHOUSE STOCK (point 2, 2026-07-28) — the country DC's sellable ATP per article. Used as a GUARD:
 # consolidation must NOT recommend a size the DC still holds (replenishment DC->store fulfils it). One DC per
 # country via `cfg_country_dc` (deterministic allow-list; a bare ZBU='COMMON' filter is NOT 1-per-country).
-# EG has no DC -> no rows -> guard passes through (nothing to replenish from). Same frozen snapshot as ATP.
+# EG: Egypt WH 8D01 (added 2026-12-12, R-25). Same frozen snapshot as ATP.
 spark.sql(f"""
 CREATE OR REPLACE TABLE {FQ}.cfg_country_dc AS
 SELECT * FROM VALUES
   ('AE','1D00','SSS UAE DC'), ('SA','2D22','SSS RY DC KSA'), ('BH','3D31','SSS - DC BAH'),
-  ('KW','3D41','SSS - DC KWT'), ('QA','3D51','SSS - DC QTR'), ('OM','3D61','SSS - DC OMN')
+  ('KW','3D41','SSS - DC KWT'), ('QA','3D51','SSS - DC QTR'), ('OM','3D61','SSS - DC OMN'),
+  ('EG','8D01','RSH DC - EGY')
   AS t(country, dc_site, dc_name)
 """)
 # UNIFIED DC MAP (business 2026-09-22) — ONE map for BOTH the consolidation warehouse guard AND replenishment.
@@ -129,7 +143,8 @@ SELECT * FROM VALUES
   ('OM','1D00','SSS UAE DC','HUB',1),      ('OM','1D01','SSS UAE DC (1D01)','HUB',1),
   ('QA','1D00','SSS UAE DC','HUB',1),      ('QA','1D01','SSS UAE DC (1D01)','HUB',1),
   ('SA','2D22','SSS RY DC KSA','KSA',1),   ('SA','1D00','SSS UAE DC','HUB',2), ('SA','1D01','SSS UAE DC (1D01)','HUB',2),
-  ('BH','3D31','SSS - DC BAH','BAH',1),    ('BH','1D00','SSS UAE DC','HUB',2), ('BH','1D01','SSS UAE DC (1D01)','HUB',2)
+  ('BH','3D31','SSS - DC BAH','BAH',1),    ('BH','1D00','SSS UAE DC','HUB',2), ('BH','1D01','SSS UAE DC (1D01)','HUB',2),
+  ('EG','8D01','RSH DC - EGY','EGY',1)     -- Egypt in scope (R-25, 2026-12-12): own DC only, no hub fallback
   AS t(country, dc_site, dc_name, pool_id, tier)
 """)
 # Shared pool inventory: ATP summed per (pool, article) — HUB sums 1D00+1D01 ONCE (no double-count across countries).

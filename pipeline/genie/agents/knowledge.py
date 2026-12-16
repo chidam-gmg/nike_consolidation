@@ -182,6 +182,8 @@ GLOSSARY = [
  ("held_reason", "APO", "Receiver already has an inbound APO for the style", "03"),
  ("held_reason", "Receiver stays cut-size", "Receiver would not reach a full size run even after all moves", "08"),
  ("held_reason", "Move-back <30d", "The article left that receiver in the last 30 days", "03"),
+ ("held_reason", "In process (approved / sent <2d)", "The size was approved or sent to SAP into that receiver in the last 2 days; its STO is not visible until goods issue", "03"),
+ ("not_moved_reason", "Not moved - last unit of a core size (style still sells here)", "A store that still sells the style keeps its last unit of each key size", "03"),
  ("not_moved_reason", "Not moved - no receiving store needs this size", "Surplus exists but no store needs that size", "06"),
  ("not_moved_reason", "Not moved - retained (selling within cover)", "Healthy stock, kept", "06"),
  ("not_moved_reason", "Not moved - new to store (too recent to consider)", "Received too recently to judge", "06"),

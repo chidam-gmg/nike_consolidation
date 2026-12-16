@@ -23,6 +23,15 @@ store_country = "" if COUNTRY == "ALL" else f"AND sm.COUNTRY IN ({_cc})"   # qua
 CATEGORY = cfg.get("CATEGORY") or "ALL"   # category scope (run_article_scope built in 01)
 def in_scope(col):
     return "" if CATEGORY == "ALL" else f"AND {col} IN (SELECT article_code FROM {FQ}.run_article_scope)"
+# Nike brands only (business 12 Dec, dev): the engine universe keeps articles whose brand is a Nike brand in
+# cfg_brand_mapping (Nike, Jordan, SB, Golf, Swim, Underwear ...). Non-Nike items in Nike stores (shoe care, gift cards) are
+# left out of every movement. Other banners (SSS ...) come later with their own priority rules. Switch: NIKE_BRANDS_ONLY.
+_BR = ({r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_business_rules").collect()}
+       if spark.catalog.tableExists(f"{FQ}.cfg_business_rules") else {})
+NIKE_ONLY = (_BR.get("NIKE_BRANDS_ONLY", "N").strip().upper() == "Y")
+def nike_only(col):
+    return f"AND {col} IN (SELECT article_code FROM {FQ}.run_nike_articles)" if NIKE_ONLY else ""
+
 print(f"AS_OF={AS_OF} ROS_WIN={ROS_WIN} NEW_DAYS={NEW_DAYS} SLOW_THR={SLOW_THR} CHANNELS=[{CHANNELS}] COUNTRY={COUNTRY}")
 
 # COMMAND ----------
@@ -34,8 +43,8 @@ WITH sales AS (   -- all articles; channels per config (10 retail + 20 ecom); tx
   -- return rate). net_sales / net_sales_per_unit stay NET (revenue net of returns = true value per unit).
   SELECT s.site_code AS store_id, s.variant_article_code AS article_code,
          SUM(GREATEST(s.txn_qty, 0)) AS units_sold,
-         SUM(s.txn_net_amount * s.exchange_rate) AS net_sales,                              -- -> AED (net of returns)
-         SUM(s.txn_net_amount * s.exchange_rate) / NULLIF(SUM(s.txn_qty), 0) AS net_sales_per_unit
+         SUM(s.txn_net_amount / NULLIF(s.exchange_rate, 0)) AS net_sales,                              -- -> AED (net of returns); exchange_rate = local per AED, so divide (fixed 2026-11-26)
+         SUM(s.txn_net_amount / NULLIF(s.exchange_rate, 0)) / NULLIF(SUM(s.txn_qty), 0) AS net_sales_per_unit
   FROM sap_gmg_datalake.silver.fct_sap_sales_detail_v s
   WHERE s.distr_channel IN ('{CHANNELS}')
     AND s.txn_date >  date_sub(DATE'{AS_OF}', {ROS_WIN})
@@ -80,8 +89,8 @@ CREATE OR REPLACE TABLE {FQ}.sales_demand AS
 WITH sales AS (   -- units_sold = GROSS (positive qty only) for ROS/demand; revenue stays NET (see stock_classified note)
   SELECT s.site_code AS store_id, s.variant_article_code AS article_code,
          SUM(GREATEST(s.txn_qty, 0)) AS units_sold,
-         SUM(s.txn_net_amount * s.exchange_rate) AS net_sales,
-         SUM(s.txn_net_amount * s.exchange_rate) / NULLIF(SUM(s.txn_qty), 0) AS net_sales_per_unit
+         SUM(s.txn_net_amount / NULLIF(s.exchange_rate, 0)) AS net_sales,
+         SUM(s.txn_net_amount / NULLIF(s.exchange_rate, 0)) / NULLIF(SUM(s.txn_qty), 0) AS net_sales_per_unit
   FROM sap_gmg_datalake.silver.fct_sap_sales_detail_v s
   WHERE s.distr_channel IN ('{CHANNELS}')
     AND s.txn_date >  date_sub(DATE'{AS_OF}', {ROS_WIN})
@@ -108,7 +117,7 @@ SELECT st.country, sa.store_id, st.store_name, st.bu, st.store_grade,
 FROM sales sa
 JOIN stores st ON sa.store_id = st.store_id
 LEFT JOIN art  ON art.article_code = sa.article_code
-WHERE 1 = 1 {in_scope('sa.article_code')}
+WHERE 1 = 1 {in_scope('sa.article_code')} {nike_only('sa.article_code')}
 """)
 
 # COMMAND ----------

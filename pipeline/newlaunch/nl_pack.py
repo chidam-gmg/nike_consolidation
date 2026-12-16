@@ -104,15 +104,24 @@ def opening_pack(fc: pd.DataFrame, fc_country: pd.DataFrame, weekly: pd.DataFram
                  buy: pd.DataFrame | None = None) -> dict:
     """Returns lines (store x size pack) and country (buy, packs, DC reserve, stores) for every launch style."""
     num = lambda d, cols: d.assign(**{c: pd.to_numeric(d[c], errors="coerce").fillna(0) for c in cols})
-    fc, fc_country, weekly = num(fc, ["units_13w", "units_p80"]), num(fc_country, ["units_13w"]), num(weekly, ["units_p50"])
-    sty = fc[["parent", "name", "division", "ah2", "gender", "units_13w", "units_p80", "confidence"]].rename(
-        columns={"units_13w": "style_13w", "units_p80": "style_p80"})
-    early = weekly[pd.to_numeric(weekly["wk"]) < COVER_WEEKS].groupby("parent")["units_p50"].sum().rename("style_3w")
+    # selling window (TD-11): the buy and the first weeks' cover stop at the catalogue exit; v1 forecasts have no window
+    if "units_window_p80" not in fc:
+        fc = fc.assign(units_window_p80=fc["units_p80"])
+    if "in_window" not in weekly:
+        weekly = weekly.assign(in_window=True)
+    fc, fc_country, weekly = (num(fc, ["units_13w", "units_p80", "units_window_p80"]), num(fc_country, ["units_13w"]),
+                              num(weekly, ["units_p50"]))
+    fc["units_window_p80"] = fc["units_window_p80"].where(fc["units_window_p80"] > 0, fc["units_p80"])
+    sty = fc[["parent", "name", "division", "ah2", "gender", "units_13w", "units_p80", "units_window_p80", "confidence"]].rename(
+        columns={"units_13w": "style_13w", "units_p80": "style_p80", "units_window_p80": "style_window_p80"})
+    win = weekly["in_window"].astype(str).str.lower().isin(["true", "1"])
+    early = weekly[(pd.to_numeric(weekly["wk"]) < COVER_WEEKS) & win].groupby("parent")["units_p50"].sum().rename("style_3w")
     c = fc_country[["parent", "country", "units_13w"]].merge(sty, on="parent").merge(early.reset_index(), on="parent", how="left")
     c["share_c"] = c["units_13w"] / c["style_13w"].replace(0, np.nan)
     c["units_p80"] = c["style_p80"] * c["share_c"]
     c["demand_3w"] = c["style_3w"].fillna(0) * c["share_c"]
-    c["buy_qty"], c["buy_source"] = np.ceil(c["units_p80"] - 1e-9).astype(int), "Assumed: 13-week P80 (no buy file yet)"
+    c["buy_qty"] = np.ceil(c["style_window_p80"] * c["share_c"] - 1e-9).fillna(0).astype(int)
+    c["buy_source"] = "Assumed: selling-window P80 (no buy file yet)"
     if buy is not None and len(buy):
         b = num(buy, ["buy_qty"]).groupby(["parent", "country"])["buy_qty"].sum().rename("buy_file").reset_index()
         c = c.merge(b, on=["parent", "country"], how="left")

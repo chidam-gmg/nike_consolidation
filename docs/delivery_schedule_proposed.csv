@@ -1,0 +1,71 @@
+country,store,name,tier,deliveries_per_week,pattern,proposed_days,longest_gap_days,dispatch_to_receipt_days_p75,units_per_week,share_not_seen_in_transit,mon,tue,wed,thu,fri,sat,sun
+AE,1174,NIKE DUTY FREE,1,7.0,Daily,Every day,1,1,2206,0.92,13,13,13,13,13,13,13
+AE,1172,NIKE BEACON DUBAI MALL DUBAI,1,7.0,Daily,Every day,1,1,14661,0.31,13,13,13,13,13,13,13
+AE,1009,NIKE MOE DUBAI,1,6.8,Daily,Every day,1,1,3882,0.35,12,13,12,13,13,13,13
+AE,1110,NIKE RISE TDM,1,6.8,Daily,Every day,1,1,2283,0.43,13,12,13,13,12,13,13
+AE,1101,NIKE DUBAI HILLS DUBAI,1,6.6,Daily,Every day,1,1,2684,0.01,11,12,13,12,12,13,13
+AE,1122,NIKE JORDAN DUBAI MALL DUBAI N,1,6.5,Daily,Every day,1,1,1957,0.57,10,13,13,13,11,13,12
+AE,1141,"NIKE-DEIRA CITY CENTER 2.0,DXB",1,6.3,Fixed days,Mon Wed Thu Fri Sat Sun,2,1,1999,0.04,12,5,13,13,13,13,13
+AE,1018,NIKE NFS DOM DUBAI,3,6.2,Fixed days,Tue Wed Thu Fri Sat Sun,2,1,4377,0.13,7,13,12,11,12,13,13
+AE,1117,NFS AL QUOZ,3,6.1,Fixed days,Tue Wed Thu Fri Sat Sun,2,1,3298,0.04,5,13,12,13,12,11,13
+AE,1173,NIKE NFS DOM2 DUBAI,3,6.1,Fixed days,Tue Wed Thu Fri Sat Sun,2,1,3670,0.04,2,13,13,13,12,13,13
+AE,1133,NIKE MIRDIFF NEW DUBAI,1,6.1,Fixed days,Mon Wed Thu Fri Sat Sun,2,1,2375,0.14,13,4,13,12,13,13,11
+AE,1251,NIKE YASMALL AUH,1,6.1,Fixed days,Mon Tue Wed Thu Fri Sat,2,1,3056,0.94,13,12,13,13,13,13,2
+AE,1153,NIKE NFS AL GHURAIR OUTLET,3,5.8,Fixed days,Tue Wed Thu Fri Sat Sun,2,1,2708,0.01,0,12,13,13,13,13,11
+AE,1252,NIKE Al WAHDA MALL (NFS),3,5.7,Fixed days,Mon Tue Wed Thu Fri Sat,2,1,2572,0.89,13,11,13,13,12,12,0
+AE,1124,NIKE DUBAI MARINA MALL,1,5.6,Fixed days,Wed Thu Fri Sat Sun,3,1,1278,0.91,9,4,13,13,13,10,11
+AE,1062,NIKE IBN DUBAI,2,5.5,No fixed days,about 5.5 a week,2,2,977,0.04,7,9,11,12,11,12,10
+AE,1254,NIKE MARINA MALL AUH,2,5.2,Fixed days,Mon Tue Wed Thu Fri Sat,2,2,1021,0.73,10,11,12,12,13,10,0
+AE,1228,NIKE DALMA AUH,2,5.2,Fixed days,Mon Wed Thu Fri Sat,2,2,822,0.70,12,8,13,13,10,12,0
+AE,1095,NIKE DUBAI FESTIVAL CITY 2 DUB,1,4.8,Fixed days,Mon Wed Thu Fri Sat,2,1,1104,0.79,13,0,13,11,12,13,0
+AE,1250,"NIKE-REEM MALL,AUH",2,4.7,Fixed days,Mon Wed Thu Fri Sat,2,2,1138,0.66,13,0,13,12,13,10,0
+AE,1180,NIKE NFS DUBAI OUTLET VILLAGE,3,3.6,No fixed days,about 3.6 a week,3,1,2651,0.53,11,4,11,6,12,3,0
+AE,1309,NIKE ZAHIA CC SHARJAH,2,3.2,Fixed days,Tue Thu Sat,3,1,1136,0.78,2,13,1,13,0,13,0
+AE,1354,NIKE NFS BOULEVARD AJMAN,3,3.2,Fixed days,Mon Wed Fri,3,1,1340,0.93,13,0,13,1,13,0,2
+AE,1353,NIKE AJMAN CC AJMAN,2,2.9,Fixed days,Wed Fri Sun,3,2,743,0.00,0,0,13,0,13,0,12
+AE,1302,NIKE SAHARA SHARJAH,2,2.7,No fixed days,about 2.7 a week,4,1,400,0.59,11,1,9,3,10,1,0
+AE,7718,NIKE ALAIN MALL ALAIN,2,2.2,Fixed days,Mon Thu,4,1,530,1.00,13,1,1,12,1,0,0
+AE,1286,NIKE JIMI MALL ALAIN,2,2.1,Fixed days,Mon Thu,4,1,894,0.77,13,1,0,11,2,0,0
+AE,1016,NIKE MERCATO DUBAI,2,2.1,Fixed days,Mon Fri,4,3,599,0.61,13,0,0,1,13,0,0
+BH,3630,NIKE-BAHRAIN CITY CENTER,1,3.4,No fixed days,about 3.4 a week,4,1,1574,0.62,7,4,6,9,1,8,9
+BH,3622,NIKE MARASSI GALLERIA BAH,1,2.5,No fixed days,about 2.5 a week,6,1,478,0.95,7,3,3,7,0,4,8
+EG,8223,NIKE ALEXANDARIA CC,2,0.6,No fixed days,about 1 every 2 weeks,16,1,445,0.14,0,1,3,0,3,1,0
+EG,8216,"NIKE,OPEN AIR MALL MADINATY",2,0.5,No fixed days,about 1 every 2 weeks,18,1,304,0.25,0,1,0,1,4,0,0
+EG,8210,NIKE MARAKEZ DISTRICT 5,2,0.5,No fixed days,about 1 every 2 weeks,18,1,367,0.36,0,1,0,3,2,0,0
+EG,8221,"NIKE-SODIC NFS,EGYPT",3,0.4,No fixed days,about 1 every 2 weeks,18,1,234,0.06,2,0,0,0,2,0,1
+EG,8218,NIKE NFS Street 90,3,0.3,No fixed days,about 1 every 3 weeks,23,1,398,0.32,1,0,0,0,2,0,1
+EG,8214,NIKE RING ROAD,3,0.2,No fixed days,about 1 every 5 weeks,28,1,129,0.00,0,0,0,0,2,0,0
+KW,3429,NIKE DALAL MALL KWT,2,2.5,No fixed days,about 2.5 a week,5,1,564,0.79,5,5,6,2,3,6,6
+KW,3426,NIKE AL KOUT,2,2.3,No fixed days,about 2.3 a week,4,1,611,0.83,6,5,6,2,1,8,2
+KW,3413,NIKE 360 EXPANSION,1,2.3,No fixed days,about 2.3 a week,4,1,1500,0.98,6,5,4,2,1,8,4
+KW,3419,NIKE- AL KHIRAN HYBRID OUTLET,3,1.0,No fixed days,about 1 a week,16,8,873,0.35,2,0,1,2,1,0,7
+OM,3209,NIKE MALL OF OMAN,1,2.0,No fixed days,about 2 a week,5,1,499,1.00,7,3,3,3,1,8,1
+OM,3213,NIKE NFS AL KHUWAIR MUSCAT,3,0.9,No fixed days,about 1 every 1 weeks,12,1,615,0.89,2,2,2,3,1,1,1
+QA,3004,NIKE DOHA CC QATAR,3,3.3,No fixed days,about 3.3 a week,3,4,1727,0.43,7,8,5,9,2,7,5
+QA,3013,NIKE MALL OF QATAR,2,3.0,No fixed days,about 3 a week,5,1,983,0.71,7,9,3,6,2,6,6
+QA,3025,"NIKE RISE,DOHA FESTIVAL CITY,Q",1,2.8,No fixed days,about 2.8 a week,5,1,1607,0.89,8,6,5,6,0,5,7
+QA,3030,"NIKE - VENDOME MALL,QTR",1,2.5,No fixed days,about 2.5 a week,5,1,1654,0.95,1,8,5,4,3,5,7
+QA,3023,NFS AIRPORT ROAD DOHA,3,2.3,No fixed days,about 2.3 a week,6,5,1096,0.43,3,5,10,6,0,3,3
+SA,2054,NIKE RIYADH PARK (EXPANSION),1,5.7,Fixed days,Mon Tue Wed Thu Fri Sun,2,1,1872,0.04,13,12,12,12,12,0,13
+SA,2056,NIKE NAKHEEL MALL RIYADH (RELO,1,5.5,Fixed days,Mon Tue Wed Thu Fri Sun,2,1,1952,0.08,12,12,11,12,12,0,13
+SA,2250,NIKE RISE RED SEA MALL JEDDAH,1,5.3,Fixed days,Tue Wed Thu Fri Sun,2,4,1783,0.01,7,10,12,13,13,2,12
+SA,2044,"NIKE-SOLITAIRE MALL,RIYADH",2,5.1,Fixed days,Mon Tue Thu Fri Sun,2,2,1096,0.09,12,11,8,11,10,2,12
+SA,2041,NIKE PARK AVENUE,2,4.8,No fixed days,about 4.8 a week,2,1,613,0.52,11,9,9,9,3,10,11
+SA,2011,NIKE TAHLIA STREET RIYADH,2,4.5,No fixed days,about 4.5 a week,2,1,443,0.59,8,9,10,10,0,12,10
+SA,2230,NIKE MALL OF ARABIA,2,4.4,No fixed days,about 4.4 a week,3,3,903,0.01,7,5,12,11,9,1,12
+SA,2246,NIKE-U WALK JEDD,2,4.3,No fixed days,about 4.3 a week,3,4,543,0.00,8,6,12,9,0,8,13
+SA,2004,NIKE GRANADA RIYADH,2,4.1,No fixed days,about 4.1 a week,2,2,496,0.05,8,8,5,11,10,0,11
+SA,2404,NIKE RASHID MALL DAMMAM,2,4.1,No fixed days,about 4.1 a week,3,2,536,0.01,11,8,8,9,11,0,6
+SA,2423,NIKE MOD DAMMAM,2,3.9,No fixed days,about 3.9 a week,3,1,571,0.01,11,8,7,7,11,0,7
+SA,2417,NIKE NAKHEEL DAMMAM,2,3.8,No fixed days,about 3.8 a week,3,1,617,0.01,9,8,6,8,12,1,6
+SA,2244,NIKE VILLAGE MALL,2,3.8,No fixed days,about 3.8 a week,3,5,541,0.00,6,7,9,9,0,8,11
+SA,2052,NIKE NFS KHURAIS RIYADH,3,3.6,No fixed days,about 3.6 a week,4,2,2285,0.44,11,10,7,8,2,4,5
+SA,2229,NIKE NOJOUD CENTER,2,3.5,No fixed days,about 3.5 a week,3,4,428,0.00,2,4,11,10,0,6,13
+SA,2055,NIKE U WALK RIYADH,2,3.5,No fixed days,about 3.5 a week,4,1,435,0.52,7,8,8,4,0,12,6
+SA,2016,NIKE QURTBA RIYADH,2,3.2,No fixed days,about 3.2 a week,5,2,363,0.36,7,8,5,6,0,8,8
+SA,2422,NIKE NFS MALATH PLAZA,3,2.8,No fixed days,about 2.8 a week,5,4,1028,0.01,10,5,5,6,0,6,4
+SA,2702,NIKE TABUK PARK MALL,2,2.5,No fixed days,about 2.5 a week,4,7,434,0.00,9,0,3,10,0,1,10
+SA,2654,NIKE RASHID MALL ABHA,2,2.5,No fixed days,about 2.5 a week,5,4,404,0.01,1,6,2,8,0,9,6
+SA,2645,NIKE JOURI MALL TAIF,2,2.3,Fixed days,Wed Sun,4,5,439,0.00,0,0,12,5,0,0,13
+SA,2661,NIKE PALM CENTER JUBAIL,2,2.2,No fixed days,about 2.2 a week,4,5,400,0.01,0,7,5,4,1,7,5
+SA,2624,NIKE AL NOOR MALL MADINAH,2,2.0,Fixed days,Tue Fri,4,6,626,0.00,0,13,0,0,12,1,0

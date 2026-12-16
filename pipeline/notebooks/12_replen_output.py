@@ -14,6 +14,17 @@ CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALO
 rc = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.run_config").collect()}
 AS_OF = rc["AS_OF_DATE"]
 REVIEW_TAG = "Review - moving to make full size"
+# Business rules of 8 Dec (week 2): R-17 tier + approver on every line; R-21 auto-approve when the store stays within its
+# tier's size MAX after the move (Tier 1: 5, Tier 2 / NFS: 3); above MAX needs approval. Off unless BUSINESS_RULES_ON = Y.
+BR = ({r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_business_rules").collect()}
+      if spark.catalog.tableExists(f"{FQ}.cfg_business_rules") else {})
+RULES_ON = (BR.get("BUSINESS_RULES_ON", "N").strip().upper() == "Y")
+def _mm(t, k, d): return int(BR.get(f"TIER{t}_SIZE_{k}", d))
+TIER_SQL = (f"(SELECT store_code AS store_id, tier, approver, CASE tier WHEN 1 THEN {_mm(1,'MAX',5)} WHEN 2 THEN {_mm(2,'MAX',3)} "
+            f"ELSE {_mm(3,'MAX',3)} END AS size_max FROM {FQ}.cfg_store_tier)" if RULES_ON else
+            "(SELECT CAST(NULL AS STRING) AS store_id, CAST(NULL AS INT) AS tier, CAST(NULL AS STRING) AS approver, "
+            "CAST(NULL AS INT) AS size_max WHERE 1 = 0)")
+
 
 # Parent (generic article) name without the size — product master MATL_CAT='01' row of RT_CONFMAT; fallback (~2.5%
 # of parents have no 01 row/name) = child name with the trailing ", <size>" stripped. Display only (business 2026-10-09).
@@ -88,8 +99,12 @@ SELECT a.country, c.business_category AS category, g.division,
        a.net_per_unit_aed AS unit_price_aed, a.value_at_risk_aed,
        CASE WHEN b.n_stores >= 50 THEN 'HIGH' WHEN b.n_stores >= 10 THEN 'MED'
             WHEN b.n_stores >= 3 THEN 'LOW' ELSE 'THIN' END AS recurrence_propensity,
-       'DC_REPLEN' AS source_type, a.decision, DATE'{AS_OF}' AS as_of_date
+       'DC_REPLEN' AS source_type, a.decision, DATE'{AS_OF}' AS as_of_date,
+       tr.tier AS store_tier, tr.approver, tr.size_max,
+       CASE WHEN tr.size_max IS NULL THEN NULL       -- R-21: inside the tier's size MAX and not a full-size review line
+            WHEN a.effective_stock + a.intransit_qty + a.qty <= tr.size_max AND a.decision IS NULL THEN 'Y' ELSE 'N' END AS auto_approve
 FROM lines a
+LEFT JOIN {TIER_SQL} tr ON tr.store_id = a.store_id
 LEFT JOIN breadth b ON b.article_code = a.article_code
 LEFT JOIN pn ON pn.country = a.country
 LEFT JOIN cat c ON c.article_code = a.article_code
@@ -106,11 +121,16 @@ SELECT d.country, d.generic_article AS parent_article, d.article_code AS article
        COALESCE(al.rationed_qty, 0) AS rationed_qty,
        CASE WHEN al.guard_action = 'HOLD_RECV_CUT' THEN 'HELD_RECEIVER_STAYS_CUT'   -- 08 joint receiver guard
             WHEN mb.store_id IS NOT NULL THEN 'MOVE_BACK_30D'                       -- article left this store <30d
+            WHEN ip.store_id IS NOT NULL THEN 'RECOMMENDED_LAST_RUNS'               -- point 9: possibly in process
+            WHEN gv.donor_store IS NOT NULL THEN 'STORE_GIVES_STYLE'                -- one role per store × style
             WHEN d.wh_atp = 0 THEN 'NO_DC_STOCK' ELSE 'DC_SHORTFALL_OR_BLOCKED' END AS not_replenished_reason,
        ROUND(d.value_at_risk, 0) AS value_at_risk_aed, DATE'{AS_OF}' AS as_of_date
 FROM (SELECT *, ROUND(demand_rate_day * 365 * net_per_unit_aed, 0) AS value_at_risk FROM {FQ}.replen_demand) d
 LEFT JOIN {FQ}.replen_final al ON al.store_id = d.store_id AND al.article_code = d.article_code
 LEFT JOIN {FQ}.moveback_block mb ON mb.store_id = d.store_id AND mb.article_code = d.article_code
+LEFT JOIN {FQ}.inprocess_block ip ON ip.store_id = d.store_id AND ip.article_code = d.article_code
+LEFT JOIN (SELECT DISTINCT donor_store, generic_article FROM {FQ}.match_reshaped_all) gv
+  ON gv.donor_store = d.store_id AND gv.generic_article = d.generic_article
 LEFT ANTI JOIN {FQ}.fullsize_topup t ON t.store_id = d.store_id AND t.article_code = d.article_code
 WHERE d.need_units > 0 AND COALESCE(al.final_qty, 0) = 0
 """)

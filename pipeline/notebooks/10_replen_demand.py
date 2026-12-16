@@ -17,7 +17,7 @@ CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALO
 rc  = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.run_config").collect()}
 rp  = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_replen_params").collect()}
 AS_OF = rc["AS_OF_DATE"]
-WIN      = int(rp.get("REPLEN_ROS_WINDOW_DAYS", "90"))
+WIN      = int(rp.get("REPLEN_ROS_WINDOW_DAYS", "28"))   # 90 -> 28 (validation 2026-11-25, point 11)
 PDA_MIN  = int(rp.get("PDA_RECURRENCE_MIN_DAYS", "2"))
 REVIEW   = int(rp.get("REVIEW_PERIOD_DAYS", "3"))
 TARGET_COVER = int(rp.get("REPLEN_TARGET_COVER_DAYS", "14"))   # flat cover window (business 2026-09-22): simple 14-day
@@ -28,6 +28,28 @@ CATS     = ", ".join("'" + c.strip().upper() + "'" for c in rp.get("CATEGORY_SCO
 LTCOL = "p90_days" if LT_Q == "P90" else "p75_days"
 CATEGORY = rc.get("CATEGORY") or "ALL"   # category scope (run_article_scope built in 01)
 CAT_SCOPE = "" if CATEGORY == "ALL" else f"AND dm.article_code IN (SELECT article_code FROM {FQ}.run_article_scope)"
+# Business rules of 8 Dec (week 2). R-21: a key size's display floor = the store tier's size MIN (Tier 1: 2, Tier 2 / NFS: 1)
+# instead of 1; tier and size MIN / MAX are carried to the output (auto-approve inside MAX, approval above). R-18: no DC
+# line for a store x style the capacity rule blocks (03 `capacity_recv_block`). Off unless BUSINESS_RULES_ON = Y.
+BR = ({r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_business_rules").collect()}
+      if spark.catalog.tableExists(f"{FQ}.cfg_business_rules") else {})
+RULES_ON = (BR.get("BUSINESS_RULES_ON", "N").strip().upper() == "Y")
+def _mm(t, k, d): return int(BR.get(f"TIER{t}_SIZE_{k}", d))
+TIER_SQL = (f"(SELECT store_code AS store_id, tier, CASE tier WHEN 1 THEN {_mm(1,'MIN',2)} WHEN 2 THEN {_mm(2,'MIN',1)} ELSE {_mm(3,'MIN',1)} END AS size_min, "
+            f"CASE tier WHEN 1 THEN {_mm(1,'MAX',5)} WHEN 2 THEN {_mm(2,'MAX',3)} ELSE {_mm(3,'MAX',3)} END AS size_max FROM {FQ}.cfg_store_tier)"
+            if RULES_ON else "(SELECT CAST(NULL AS STRING) AS store_id, CAST(NULL AS INT) AS tier, CAST(NULL AS INT) AS size_min, CAST(NULL AS INT) AS size_max WHERE 1 = 0)")
+FLOOR_SQL = "COALESCE(tr.size_min, 1)" if RULES_ON else "1"
+CAP_JOIN = (f"LEFT ANTI JOIN {FQ}.capacity_recv_block cb ON cb.store_id = dm.store_id AND cb.generic_article = art.generic_article"
+            if RULES_ON else "")
+# Nike brands only (business 12 Dec, dev): the engine universe keeps articles whose brand is a Nike brand in
+# cfg_brand_mapping (Nike, Jordan, SB, Golf, Swim, Underwear ...). Non-Nike items in Nike stores (shoe care, gift cards) are
+# left out of every movement. Other banners (SSS ...) come later with their own priority rules. Switch: NIKE_BRANDS_ONLY.
+_BR = ({r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_business_rules").collect()}
+       if spark.catalog.tableExists(f"{FQ}.cfg_business_rules") else {})
+NIKE_ONLY = (_BR.get("NIKE_BRANDS_ONLY", "N").strip().upper() == "Y")
+def nike_only(col):
+    return f"AND {col} IN (SELECT article_code FROM {FQ}.run_nike_articles)" if NIKE_ONLY else ""
+print(f"BUSINESS_RULES_ON={RULES_ON}")
 print(f"AS_OF={AS_OF} WIN={WIN} PDA_MIN={PDA_MIN} REVIEW={REVIEW} LEAD={LT_Q} CHANNELS=[{CH}] CATS=[{CATS}]")
 
 # COMMAND ----------
@@ -73,6 +95,16 @@ art AS (      -- child -> parent, size, division (product master); MATL_CAT='02'
          MAX(TRIM(p.`/BIC/ZRWGH2_T`)) AS division
   FROM prod_mena.gold.mena_sports_product_master_view p WHERE p.MATL_CAT = '02' GROUP BY p.MATERIAL
 ),
+ranged AS (  -- RANGING GATE (validation points 1/11): the store still holds the style (any size, on hand or in transit)
+             -- or sold it in the last ROS window (14 days). A style the store has run out of is never rebuilt from
+             -- the DC on old sales (APO pull-outs and sold-through remnants).
+  SELECT store_id, generic_article FROM {FQ}.effective_stock WHERE effective_stock > 0
+  UNION
+  SELECT it.store_id, a2.generic_article FROM {FQ}.store_intransit it JOIN art a2 ON a2.article_code = it.article_code
+  WHERE it.intransit_qty > 0
+  UNION
+  SELECT store_id, generic_article FROM {FQ}.sales_demand WHERE units_sold > 0 AND generic_article IS NOT NULL
+),
 base AS (
   SELECT st.country, dm.store_id, st.store_name, st.store_grade,
          art.generic_article, dm.article_code, art.product_size, UPPER(art.division) AS division,
@@ -86,7 +118,8 @@ base AS (
          -- display floor = 1 FACING per key size (breadth), NOT the size-curve threshold (that is a COUNT of
          -- key sizes for "full-size", not units-per-size). So target = MAX(demand cover, 1) => ROS drives depth,
          -- display only guarantees 1/size. (business 2026-09-22: was CAST(ak.threshold AS INT) -> inflated WH qty)
-         CASE WHEN COALESCE(ak.is_key_size, 0) = 1 THEN 1 ELSE 0 END AS display_floor,
+         CASE WHEN COALESCE(ak.is_key_size, 0) = 1 THEN {FLOOR_SQL} ELSE 0 END AS display_floor,   -- R-21: tier size MIN
+         tr.tier AS store_tier, tr.size_min, tr.size_max,
          cp.primary_pool AS primary_pool,
          COALESCE(pp.pool_atp, 0) AS primary_atp,
          CASE WHEN cp.draws_hub = 1 THEN COALESCE(hb.pool_atp, 0) ELSE 0 END AS hub_atp,
@@ -95,6 +128,7 @@ base AS (
   FROM demand dm
   JOIN stores st ON st.store_id = dm.store_id
   JOIN art    ON art.article_code = dm.article_code
+  JOIN ranged rg ON rg.store_id = dm.store_id AND rg.generic_article = art.generic_article
   LEFT JOIN {FQ}.stock_classified sc ON sc.store_id = dm.store_id AND sc.article_code = dm.article_code
   LEFT JOIN {FQ}.store_intransit  it ON it.store_id = dm.store_id AND it.article_code = dm.article_code
   LEFT JOIN (SELECT country, MAX(CASE WHEN tier = 1 AND pool_id <> 'HUB' THEN pool_id END) AS primary_pool,
@@ -103,8 +137,10 @@ base AS (
   LEFT JOIN {FQ}.dc_pool_stock pp ON pp.pool_id = cp.primary_pool AND pp.article_code = dm.article_code   -- exclusive primary
   LEFT JOIN {FQ}.dc_pool_stock hb ON hb.pool_id = 'HUB'           AND hb.article_code = dm.article_code   -- shared hub
   LEFT JOIN {FQ}.art_size_key     ak ON ak.article_code = dm.article_code
+  LEFT JOIN {TIER_SQL} tr ON tr.store_id = dm.store_id
+  {CAP_JOIN}
   WHERE dm.pos_units > 0 AND UPPER(TRIM(art.division)) IN ({CATS})   -- POS-only demand (PDA removed)
-    {CAT_SCOPE}
+    {CAT_SCOPE} {nike_only('dm.article_code')}
 )
 SELECT b.*,
        GREATEST(b.demand_rate_day * b.protection_window, b.display_floor) AS s_units,

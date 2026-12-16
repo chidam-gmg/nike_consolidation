@@ -1,0 +1,761 @@
+<title>Stock Movement Rulebook</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500&family=Inter:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: sapphire masthead with three tabs (Rules | Business inputs | Inconsistencies); single reading column, wide tables scroll in their own box.
+   Palette: GMG Brand Book V6. Rule types: Business rule = Copper, Assumption = Cobalt, Logic = Sapphire on Peach. */
+:root {
+  --sapphire: #20274C; --cobalt: #2658F2; --white: #FFFFFF; --silver: #E9EFEF; --peach: #F4CAA6; --copper: #B15940;
+  --bg: #FFFFFF; --surface: #F3F6F6; --surface-2: #E9EFEF; --ink: #20274C; --ink-2: #4A5274; --line: #D5DCE0; --accent: #2658F2;
+  --c-tag: #B15940; --c-tag-bg: #FBEDE6; --a-tag: #2658F2; --a-tag-bg: #E6ECFE; --l-tag: #20274C; --l-tag-bg: #F4CAA6;
+  --ok: #1F6B4A; --ok-bg: #E3F2EA; --wait: #8A4B12; --wait-bg: #FCEFD9; --rec-bg: #EEF2FE; --rec-ink: #1B2C7A;
+  --display: "Fraunces", "Recoleta", Georgia, serif; --body: "Inter", "Salvo Sans", Arial, Helvetica, sans-serif;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #171C38; --surface: #20274C; --surface-2: #2A3260; --ink: #E9EFEF; --ink-2: #B9C1D9; --line: #3A4373; --accent: #8EA9FF;
+  --c-tag: #F4CAA6; --c-tag-bg: #4A2C2A; --a-tag: #BFD0FF; --a-tag-bg: #263672; --ok: #9FE0BF; --ok-bg: #1D3B33; --wait: #F7D29C; --wait-bg: #43361F; --rec-bg: #232E66; --rec-ink: #DCE5FF;
+  color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #171C38; --surface: #20274C; --surface-2: #2A3260; --ink: #E9EFEF; --ink-2: #B9C1D9; --line: #3A4373; --accent: #8EA9FF;
+  --c-tag: #F4CAA6; --c-tag-bg: #4A2C2A; --a-tag: #BFD0FF; --a-tag-bg: #263672; --ok: #9FE0BF; --ok-bg: #1D3B33; --wait: #F7D29C; --wait-bg: #43361F; --rec-bg: #232E66; --rec-ink: #DCE5FF;
+  color-scheme: dark; }
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 15px; line-height: 1.55; margin: 0; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--sapphire); }
+.wrap { max-width: 980px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1, h2, h3 { font-family: var(--display); font-weight: 500; line-height: 1.2; margin: 0; text-wrap: balance; }
+h2 { font-size: clamp(22px, 3vw, 27px); margin-bottom: 6px; }
+h3 { font-size: 18px; margin-bottom: 4px; }
+p { margin: 0 0 10px; max-width: 72ch; }
+a { color: var(--accent); }
+.muted { color: var(--ink-2); }
+
+.mast { background: var(--sapphire); color: var(--white); margin-top: calc(-1 * env(safe-area-inset-top, 0px)); padding-top: calc(env(safe-area-inset-top, 0px) + 20px); }
+.mast .row { display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.mast img { width: 96px; height: auto; display: block; }
+.mast .meta { color: var(--peach); font-size: 12px; font-weight: 600; letter-spacing: .05em; }
+.mast h1 { font-size: clamp(28px, 4.4vw, 40px); margin-top: 12px; color: var(--white); }
+.mast .lede { color: var(--silver); margin-top: 8px; max-width: 70ch; }
+.tabs { display: flex; gap: 4px; margin-top: 18px; overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tabs button { font: 600 14px var(--body); color: var(--silver); background: transparent; border: 0; border-radius: 10px 10px 0 0; padding: 11px 18px; cursor: pointer; min-height: 44px; white-space: nowrap; flex: none; }
+.tabs button[aria-selected="true"] { background: var(--bg); color: var(--ink); }
+.tabs button:focus-visible { outline: 2px solid var(--peach); outline-offset: -2px; }
+
+section { padding-block: 30px 4px; }
+.legend { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 4px; font-size: 14px; }
+.tag { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .03em; padding: 2px 9px; border-radius: 999px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tag.c { color: var(--c-tag); background: var(--c-tag-bg); }
+.tag.a { color: var(--a-tag); background: var(--a-tag-bg); }
+.tag.l { color: var(--l-tag); background: var(--l-tag-bg); }
+.tag.ok { color: var(--ok); background: var(--ok-bg); }
+.tag.wait { color: var(--wait); background: var(--wait-bg); }
+.tag.n { color: var(--ink); background: var(--surface-2); }
+
+.rules { border-top: 1px solid var(--line); margin-top: 12px; }
+.rule { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.rule b { display: block; }
+.rule span.d { color: var(--ink-2); font-size: 14px; }
+.tbl { overflow-x: auto; margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: var(--surface); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-2); }
+tr:last-child td { border-bottom: 0; }
+td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.ex { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }
+.card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-width: 0; }
+.card h3 { margin-bottom: 8px; }
+.card ul { margin: 0; padding-left: 18px; font-size: 14px; }
+.card li { margin-bottom: 5px; }
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+.kpi { background: var(--surface); border-radius: 10px; padding: 12px; }
+.kpi .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kpi .k { font-size: 13px; color: var(--ink-2); }
+footer { padding-block: 32px 48px; color: var(--ink-2); font-size: 13px; }
+@media (max-width: 760px) { .ex, .kpis { grid-template-columns: minmax(0, 1fr); } .rule { grid-template-columns: minmax(0, 1fr); gap: 2px; } }
+
+/* Tab 3 · Inconsistencies: one row per rule = topic, three "today" columns, the recommended state on a tinted ground.
+   Rows stack into labelled blocks on a phone. */
+.src { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin-top: 14px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.src div { padding: 12px 14px; min-width: 0; font-size: 14px; border-left: 1px solid var(--line); }
+.src div:first-child { border-left: 0; }
+.src div.rec { background: var(--rec-bg); color: var(--rec-ink); }
+.src b { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 3px; }
+.cmp { margin-top: 14px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.cmp-head, .cmp-row { display: grid; grid-template-columns: 128px repeat(3, minmax(0, 1fr)) minmax(0, 1.4fr); }
+.cmp-head { background: var(--surface); font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-2); }
+.cmp-head span { padding: 10px 12px; }
+.cmp-head span.rec { background: var(--rec-bg); color: var(--rec-ink); }
+.cmp-row { border-top: 1px solid var(--line); }
+.cmp-row h3 { font: 600 15px/1.35 var(--body); margin: 0; padding: 12px; }
+.cmp-row > div { padding: 12px; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+.cmp-row > div.rec { background: var(--rec-bg); color: var(--rec-ink); }
+.cmp-row .tag { margin-bottom: 5px; }
+.facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 28px; margin-top: 10px; }
+.fact { border-top: 1px solid var(--line); padding: 12px 0; min-width: 0; }
+.fact .v { font: 500 26px/1.1 var(--display); font-variant-numeric: tabular-nums; }
+.fact .k { font-size: 14px; color: var(--ink-2); margin-top: 4px; }
+.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; margin-top: 10px; }
+.two h3 { font: 700 12px var(--body); text-transform: uppercase; letter-spacing: .05em; color: var(--ink-2); margin: 0 0 6px; }
+.two ul { margin: 0; padding-left: 18px; }
+.two li { margin-bottom: 8px; max-width: 60ch; }
+@media (max-width: 900px) {
+  .src, .facts, .two { grid-template-columns: minmax(0, 1fr); }
+  .src div { border-left: 0; border-top: 1px solid var(--line); }
+  .src div:first-child { border-top: 0; }
+  .cmp { border: 0; border-radius: 0; overflow: visible; }
+  .cmp-head { display: none; }
+  .cmp-row { grid-template-columns: minmax(0, 1fr); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-bottom: 14px; }
+  .cmp-row h3 { background: var(--surface); }
+  .cmp-row > div { border-top: 1px solid var(--line); }
+  .cmp-row > div::before { content: attr(data-l); display: block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-2); margin-bottom: 2px; }
+  .cmp-row > div.rec::before { color: var(--rec-ink); }
+}
+</style>
+
+<header class="mast">
+  <div class="wrap">
+    <div class="row"><img src="data:image/jpeg;base64,LOGO_B64" alt="GMG"><span class="meta">NIKE STOCK MOVEMENT ENGINE · TEST VERSION · UPDATED 16 DEC 2026</span></div>
+    <h1>Stock movement rulebook</h1>
+    <p class="lede">Every line in the moves file follows one of these rules. If a line looks wrong, find its rule first. If the rule was followed, we discuss changing the rule; if it wasn't, it's a bug.</p>
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tab-rules" aria-controls="rules" aria-selected="true">Rules</button>
+      <button role="tab" id="tab-feedback" aria-controls="feedback" aria-selected="false">Business inputs · 8 Dec</button>
+      <button role="tab" id="tab-align" aria-controls="align" aria-selected="false">Inconsistencies</button>
+      <button role="tab" id="tab-plc" aria-controls="plc" aria-selected="false">Article life cycle</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+
+<!-- ===================== TAB 1 · RULES ===================== -->
+<div id="rules" role="tabpanel" aria-labelledby="tab-rules">
+
+<section>
+  <div class="legend">
+    <span class="tag c">R · Business rule</span> set by business, followed in every version ·
+    <span class="tag a">A · Assumption</span> what we take as true about data ·
+    <span class="tag l">L · Logic</span> how this version decides
+  </div>
+  <p class="muted" style="margin-top:10px">To change a rule, name its ID. We show what else it affects before building, and log every change.</p>
+</section>
+
+<section>
+  <h2>Business rules</h2>
+  <p class="muted">Set by the business. The logic decides moves only within these.</p>
+  <div class="rules">
+    <div class="rule"><span class="tag c">R-01</span><div><b>Nike stores only, within one country</b><span class="d">Store-to-store moves never cross a border or another banner.</span></div></div>
+    <div class="rule"><span class="tag c">R-02</span><div><b>Give only what is on hand</b><span class="d">Never more than sellable stock; stock in transit is never given.</span></div></div>
+    <div class="rule"><span class="tag c">R-03</span><div><b>No stock into an APO style</b><span class="d">APO flag on the store × style in the last 90 days → it receives nothing of that style.</span></div></div>
+    <div class="rule"><span class="tag c">R-04</span><div><b>No move-back within 30 days</b><span class="d">A SKU recommended out of a store is not sent back into it for 30 days.</span></div></div>
+    <div class="rule"><span class="tag c">R-05</span><div><b>No repeat of what's in process</b><span class="d">A store × SKU approved or sent to SAP in the app in the last 2 days is skipped.</span></div></div>
+    <div class="rule"><span class="tag c">R-06</span><div><b>DC first</b><span class="d">If a DC serving the country holds the size, the DC sends it, not a store. Outside UAE: unless the receiver already has 28+ days of cover.</span></div></div>
+    <div class="rule"><span class="tag c">R-07</span><div><b>Store season rules</b><span class="d">54 stores take only current season (or one back). Core and all-year articles always allowed.</span></div></div>
+    <div class="rule"><span class="tag c">R-08</span><div><b>Never more than the DC holds</b><span class="d">The run stops if DC lines would exceed DC stock.</span></div></div>
+    <div class="rule"><span class="tag c">R-09</span><div><b>One role per store and style</b><span class="d">In one run a store gives a style or receives it, never both, and gets no DC lines for a style it gives.</span></div></div>
+    <div class="rule"><span class="tag c">R-10</span><div><b>New stock stays</b><span class="d">Anything received in the last 14 days is not moved out.</span></div></div>
+    <div class="rule"><span class="tag c">R-11</span><div><b>Keep the last core size</b><span class="d">A store that still sells a style keeps its last unit of each core size.</span></div></div>
+    <div class="rule"><span class="tag c">R-12</span><div><b>DC line up to 24 units</b><span class="d"></span></div></div>
+    <div class="rule"><span class="tag c">R-13</span><div><b>Don't overstock the receiver</b><span class="d">Consolidated stock never gives a receiver more than 14 days of sales of a size (min. 1 for display), all givers combined.</span></div></div>
+    <div class="rule"><span class="tag c">R-14</span><div><b>DC doesn't rebuild dropped styles</b><span class="d">The DC sends a style only to stores that hold it or sold it in the last 14 days.</span></div></div>
+    <div class="rule"><span class="tag c">R-15</span><div><b>Display sizes need a sale</b><span class="d">A+ display sizes only to an A+ door that sold the style in 14 days.</span></div></div>
+    <div class="rule"><span class="tag c">R-16</span><div><b>Nothing reaches SAP without Send</b><span class="d">The engine auto-approves routine lines only. A person decides the rest, and nothing goes to SAP until an allocator presses Send. See L-33.</span></div></div>
+  </div>
+</section>
+
+<section>
+  <h2>Agreed 8 Dec · to build</h2>
+  <p class="muted">From the business comments of 8 Dec and the store tier file of 11 Dec. Not in the engine yet. Release: 1a = 11 Jan, 1b = 1 Feb, 2 = 15 Feb.</p>
+  <div class="rules">
+    <div class="rule"><span class="tag c">R-17</span><div><b>Store tiers</b> <span class="tag ok">in dev 12 Dec</span><span class="d">Tier 1 = 20 top doors · Tier 2 = other full-price doors · Tier 3 = NFS. Tier sets age limit, size min / max and approver (T1 Sonam, Taki · T2 Ajaya, Toufail · T3 to name).</span></div></div>
+    <div class="rule"><span class="tag c">R-18</span><div><b>Store capacity 120–130%</b> <span class="tag ok">in dev 12 Dec</span><span class="d">Per store × division. Proposed: above 120% no new styles (finishing sizes allowed); above 130% receives nothing and gives first.</span></div></div>
+    <div class="rule"><span class="tag c">R-19</span><div><b>Slow and zero sellers</b> <span class="tag n">1a</span><span class="d">Style × store with sell-through under 3% (or no sale) 3 weeks after it arrived → moves to the store with the highest sell-through for that style in the country. A store where it sells well keeps 2–3 units.</span></div></div>
+    <div class="rule"><span class="tag c">R-20</span><div><b>DC or region first</b> <span class="tag ok">in dev 12 Dec</span><span class="d">Per size: DC holds more than 50 → the DC sends. Otherwise stores in the same country give first, then the DC. UAE hub stock is protected for outstation doors (KSA, KWT, BAH, QTR, OMN). Replaces R-06.</span></div></div>
+    <div class="rule"><span class="tag c">R-21</span><div><b>Size min / max, auto-approve inside</b> <span class="tag ok">in dev 12 Dec · to test</span><span class="d">Tier 1: min 2, max 5 · Tier 2: min 1, max 3 · NFS: as Tier 2 for now. A line that takes the store above its max goes to the allocator (confirmed 14 Dec).</span></div></div>
+    <div class="rule"><span class="tag c">R-22</span><div><b>Age ladder</b> <span class="tag ok">via APO (R-26)</span><span class="d">Tier 1 holds 0–6 months · Tier 2 0–9 · NFS 9–18 · 18 months+ to DC. Core (CORE, YEAR) exempt; carry-forward ages like seasonal. How age is counted: A-14. Not yet applied to what a store may receive.</span></div></div>
+    <div class="rule"><span class="tag c">R-23</span><div><b>Life cycle target</b> <span class="tag wait">PLC-end action open</span><span class="d">In-season styles: 65% sell-through over their life cycle (Nike 3 months, other brands 6).</span></div></div>
+    <div class="rule"><span class="tag c">R-24</span><div><b>Stock health</b> <span class="tag n">2</span><span class="d">Size availability: core 95%, in-season 90%.</span></div></div>
+    <div class="rule"><span class="tag c">R-26</span><div><b>Auto pull-out (APO) to the country DC</b> <span class="tag wait">review numbers only</span><span class="d">After store-to-store moves, in this order: older than 18 months (any store) · Tier 1 older than 6 months, Tier 2 older than 9 months (to the DC, then NFS) · a division still above 120% of capacity: lowest sell-through styles first, a selling style keeps 2 units. Core (CORE, YEAR), stock under 3 weeks in the store and styles the store receives this run are never pulled. No weekly cap for now. Since 14 Dec the APO list is for review, not for action, until business signs off.</span></div></div>
+    <div class="rule"><span class="tag c">R-27</span><div><b>Zero sellers</b> <span class="tag n">markdown later</span><span class="d">Other selling stores first, then markdown, then pull out. Until markdown exists they go to a markdown candidate list.</span></div></div>
+    <div class="rule"><span class="tag c">R-25</span><div><b>Egypt in scope</b> <span class="tag ok">in dev 12 Dec</span><span class="d">6 Egypt stores; moves stay within Egypt; Egypt WH 8D01 serves them.</span></div></div>
+  </div>
+</section>
+
+<section>
+  <h2>Assumptions</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>ID</th><th>We assume</th><th>Limitation</th></tr></thead>
+    <tbody>
+      <tr><td><span class="tag a">A-01</span></td><td>Stock = today's SAP snapshot; sales = up to yesterday; one run a day.</td><td>Same-day moves seen tomorrow.</td></tr>
+      <tr><td><span class="tag a">A-02</span></td><td>Sellable stock = ATP in SL01.</td><td>—</td></tr>
+      <tr><td><span class="tag a">A-03</span></td><td>In transit = latest daily in-transit snapshot; counts for the receiver only.</td><td><b>Open STOs not visible</b> until goods leave.</td></tr>
+      <tr><td><span class="tag a">A-04</span></td><td>Demand = units sold (retail + Nike e-com), last 14 days. No sale in 14 days = not selling.</td><td>Short window for slow sizes; lost sales not counted.</td></tr>
+      <tr><td><span class="tag a">A-05</span></td><td>All values in AED via SAP exchange rate.</td><td>—</td></tr>
+      <tr><td><span class="tag a">A-06</span></td><td>Store list and grades from the business store file. Order: Beacon = Jordan → A+ → A → B → C → NVS.</td><td>Changes when the file changes.</td></tr>
+      <tr><td><span class="tag a">A-07</span></td><td>Core sizes and threshold from the business size-curve file. <b>Full</b> = more than threshold core sizes (men's laced shoes: 6+ of sizes 8–12).</td><td>Gaps allowed in a "full" run. Kids rules not confirmed.</td></tr>
+      <tr><td><span class="tag a">A-08</span></td><td>Season = current SAP season, as the SAP code (e.g. HOCF 2026). Launch season shown separately.</td><td>—</td></tr>
+      <tr><td><span class="tag a">A-09</span></td><td>UAE, KWT, QTR, OMN draw on the UAE hub. KSA and BAH use their own DC first, then the hub.</td><td>No stock reserved per country.</td></tr>
+      <tr><td><span class="tag a">A-10</span></td><td>Lead time not modelled: flat 14 days of cover everywhere.</td><td>Cross-border is under-covered.</td></tr>
+      <tr><td><span class="tag a">A-11</span></td><td>History = what we recommended, not what was executed.</td><td>An unexecuted line still blocks a move-back.</td></tr>
+      <tr><td><span class="tag a">A-14</span></td><td>Age = months since the store last received the style (any size). No store receipt → the last receipt at the country's DC. Neither → the earlier basis (season start or first sale in GMG, whichever is earlier). In dev since 14 Dec, for now.</td><td><b>Business to confirm.</b> A top-up or transfer restarts the clock, so old stock that is topped up looks new.</td></tr>
+      <tr><td><span class="tag a">A-15</span></td><td>Sell-through = units sold ÷ (opening stock + units received), per style × store, taken from the weekly sell-through email's output (same numbers business already sees). Arrival date: store receipt, else DC receipt, else the first day of the style's season (Spring 2025 → 1 Jan 2025).</td><td>Weekly: up to the last Monday.</td></tr>
+      <tr><td><span class="tag a">A-16</span></td><td>Life cycle from the article master: Nike 3 months, other brands 6.</td><td>Some Nike articles carry 6 or 12 months: open.</td></tr>
+      <tr><td><span class="tag a">A-17</span></td><td>NFS stores use the Tier 2 size min / max until business sets their own.</td><td>Assumption.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>Logic</h2>
+  <div class="rules">
+    <div class="rule"><span class="tag l">L-02</span><div><b>Rate of sale</b><span class="d">Units sold in 14 days ÷ 14, per size and per style (style includes sizes now sold out).</span></div></div>
+    <div class="rule"><span class="tag l">L-03</span><div><b>Four groups</b><span class="d">New to store (≤14 days) · Dead (no sale) · Slow (>30 days of stock) · Healthy.</span></div></div>
+    <div class="rule"><span class="tag l">L-10</span><div><b>Who gives</b><span class="d">Dead and slow sizes, keeping 7 days of own sales (and R-11).</span></div></div>
+    <div class="rule"><span class="tag l">L-11</span><div><b>Who receives, in order</b><span class="d">1) Sold the size, now out · 2) Under 14 days of the size left · 3) A+ display size (1 unit). Need = 14 days of sales.</span></div></div>
+    <div class="rule"><span class="tag l">L-12</span><div><b>Who gives to whom</b><span class="d">Slowest giver first → fastest-selling receiver first, compared on the size being moved. Grade is only a tie-break.</span></div></div>
+    <div class="rule"><span class="tag l">L-13</span><div><b>Faster giver keeps more</b><span class="d">If the giver sells the size faster than the receiver, it keeps 28 days.</span></div></div>
+    <div class="rule"><span class="tag l">L-15</span><div><b>Protect the giver's size run</b><span class="d">Stays full → move · Already cut → whole run to one store · Would become cut → only to a store selling the style 25%+ faster, else held.</span></div></div>
+    <div class="rule"><span class="tag l">L-17</span><div><b>Check the receiver after all moves</b><span class="d">Full → OK · Still cut but DC has the missing sizes → DC sends 1 of each (review) · Otherwise held.</span></div></div>
+    <div class="rule"><span class="tag l">L-18</span><div><b>Return to DC list</b><span class="d">Leftover stock at a cut giver whose style didn't sell in 14 days. Review only; approval creates the APO file.</span></div></div>
+    <div class="rule"><span class="tag l">L-21</span><div><b>DC: how much</b><span class="d">Sales of last 28 days → target 14 days of sales, min. 1 per core size. Send target − (stock + in transit), rounded up.</span></div></div>
+    <div class="rule"><span class="tag l">L-22</span><div><b>DC short?</b><span class="d">First 1 display unit to each store, then the rest: grade → sales speed → value at risk.</span></div></div>
+    <div class="rule"><span class="tag l">L-23</span><div><b>Finish a size run</b><span class="d">Store holds and sold the style, is cut, missing ≤2 core sizes → DC sends 1 of each.</span></div></div>
+    <div class="rule"><span class="tag l">L-30</span><div><b>Needs review = Y</b> <span class="tag ok">size only · 14 Dec</span><span class="d">As business asked on 8 Dec: a line needs review only when it takes the store above its tier size max (Tier 1: 5, Tier 2 and NFS: 3 a size). Everything else is auto-approved. On the 14 Dec run: 290 of 11,402 lines need review. The earlier extra checks (AED 1,000, 6 units, giver sells the style faster, receiver doesn't sell the style, A+ display, top-up) are switched off.</span></div></div>
+    <div class="rule"><span class="tag l">L-33</span><div><b>Approval flow</b> <span class="tag ok">in dev 14 Dec</span><span class="d">1) The engine auto-approves routine lines. 2) The allocator approves, changes or rejects the review lines, one by one or a whole group (by reason or by store) after a preview. 3) Approved lines and changes within ±1 unit are ready to send. 4) Bigger changes, rejections and added lines go to the line manager: approve, keep the engine's qty, or send back. 5) The allocator presses Send; only then does anything reach SAP.</span></div></div>
+    <div class="rule"><span class="tag l">L-34</span><div><b>SAP order upload file</b> <span class="tag ok">in dev 14 Dec</span><span class="d">After a send, the app gives the file in the business template (15 columns, .xlsx). A line fed by two DCs becomes two rows. To confirm: delivery date = send date + 1 day · External PO number = the send ID · Comments text · UAE hub lines from 1D00 first, then 1D01.</span></div></div>
+  </div>
+</section>
+
+<section>
+  <h2>Examples from the 6 Dec run</h2>
+  <div class="ex">
+    <div class="card">
+      <h3>Pegasus Turbo 4, size 10 → NFS DOM Dubai</h3>
+      <ul>
+        <li>NFS DOM sold 7 pairs of size 10 in 14 days and has none → needs 7 <span class="tag l">L-11</span></li>
+        <li>UAE DC has no size 10, so stores give <span class="tag c">R-06</span></li>
+        <li>Marina Mall AUH and Sahara Sharjah sold 0 of size 10 but still sell the style → each gives 1, keeps 1 <span class="tag c">R-11</span></li>
+        <li>Zahia Sharjah doesn't sell the style → gives its only pair</li>
+        <li>NFS DOM is NVS and still wins: sales decide, not grade <span class="tag l">L-12</span></li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Air Force 1 '07 LE, size 9.5 → MOE (DC)</h3>
+      <ul>
+        <li>Sold 14 pairs in 28 days = 0.5 a day → target 7 <span class="tag l">L-21</span></li>
+        <li>Has 3, none in transit → sends 4</li>
+        <li>UAE hub holds 2,523 → no rationing <span class="tag l">L-22</span></li>
+        <li>No APO, no move-back, not in process, MOE not giving this style <span class="tag c">R-03</span> <span class="tag c">R-04</span> <span class="tag c">R-05</span> <span class="tag c">R-09</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>"Why did this happen?"</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>You see</th><th>Usually because</th><th>Rules</th></tr></thead>
+    <tbody>
+      <tr><td><b>Store sells it, got nothing</b></td><td>Has 14+ days incl. in transit · APO · moved out <30 days · in process · DC holds it · season rule · store is giving the style · no spare stock</td><td><span class="tag l">L-11</span> <span class="tag c">R-03</span> <span class="tag c">R-04</span> <span class="tag c">R-05</span> <span class="tag c">R-06</span> <span class="tag c">R-07</span> <span class="tag c">R-09</span></td></tr>
+      <tr><td><b>Faster store gives to slower</b></td><td>Giver sold none of <em>that size</em>; flagged "Giver sells the style faster" (no longer sent for review since 14 Dec)</td><td><span class="tag l">L-12</span> <span class="tag l">L-30</span></td></tr>
+      <tr><td><b>Giver left cut</b></td><td>Was already cut, or receiver sells the style 25%+ faster</td><td><span class="tag l">L-15</span></td></tr>
+      <tr><td><b>Receiver still cut</b></td><td>Held unless the DC completes the run</td><td><span class="tag l">L-17</span></td></tr>
+      <tr><td><b>WH has it, didn't send</b></td><td>Enough for 14 days · style dropped · run counts as full · DC shared · out of scope</td><td><span class="tag l">L-21</span> <span class="tag c">R-14</span> <span class="tag a">A-07</span> <span class="tag l">L-22</span></td></tr>
+      <tr><td><b>Already in process</b></td><td>Open STOs not visible yet</td><td><span class="tag a">A-03</span></td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>Settings</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>Setting</th><th>Value</th><th>Setting</th><th>Value</th></tr></thead>
+    <tbody>
+      <tr><td>Sales window (store to store)</td><td class="num">14 days</td><td>Sales window (DC)</td><td class="num">28 days</td></tr>
+      <tr><td>Target cover</td><td class="num">14 days</td><td>Giver keeps</td><td class="num">7 days</td></tr>
+      <tr><td>Faster giver keeps</td><td class="num">28 days</td><td>Slow-moving above</td><td class="num">30 days</td></tr>
+      <tr><td>New to store</td><td class="num">14 days</td><td>APO memory</td><td class="num">90 days</td></tr>
+      <tr><td>No move-back</td><td class="num">30 days</td><td>In-process skip</td><td class="num">2 days</td></tr>
+      <tr><td>Release run to faster store</td><td class="num">+25%</td><td>Max DC line</td><td class="num">24 units</td></tr>
+      <tr><td>Finish run if missing ≤</td><td class="num">2 sizes</td><td>Review if</td><td class="num">above tier size max</td></tr>
+      <tr><td>Capacity band <span class="muted">(dev)</span></td><td class="num">120–130%</td><td>Slow seller <span class="muted">(to build)</span></td><td class="num">ST &lt; 3% in 3 wks</td></tr>
+      <tr><td>DC sends if it holds more than <span class="muted">(dev)</span></td><td class="num">50 per size</td><td>Sell-through target <span class="muted">(to build)</span></td><td class="num">65%</td></tr>
+      <tr><td>Size max per size <span class="muted">(dev)</span></td><td class="num">T1 5 · T2 / NFS 3</td><td>Allocator change without manager <span class="muted">(proposed)</span></td><td class="num">±1 unit</td></tr>
+      <tr><td>Pull-out brings a division back to <span class="muted">(dev)</span></td><td class="num">120%</td><td>Age counted from <span class="muted">(dev, to confirm)</span></td><td class="num">last receipt in store</td></tr>
+      <tr><td>SAP cut-off <span class="muted">(proposed)</span></td><td class="num">13:30 GST</td><td>Line manager decides by <span class="muted">(proposed)</span></td><td class="num">13:00 GST</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>Change log</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>Date</th><th>Rule</th><th>Change</th></tr></thead>
+    <tbody>
+      <tr><td class="num">16 Dec</td><td><span class="tag n">Tab</span></td><td>Article life cycle tab added: our recommendation for steering each article to its sell-through target, with the first run's findings · read-only Sell-through page in the test app</td></tr>
+      <tr><td class="num">16 Dec</td><td><span class="tag n">Tab</span></td><td>Inconsistencies tab: our recommended sales rate updated: last 13 weeks with weights that fall 15% a week, counting in-stock days only</td></tr>
+      <tr><td class="num">14 Dec</td><td><span class="tag n">Tab</span></td><td>Business inputs tab: list of the ten inputs still to come from business (promotion calendar, lead time, logistics cost and others) · Inconsistencies tab: "How age is counted" row added</td></tr>
+      <tr><td class="num">14 Dec</td><td><span class="tag n">Tab</span></td><td>Inconsistencies tab added: 20 rules where the Nike deck, the SSS engine and our engine differ, with the recommended state for each</td></tr>
+      <tr><td class="num">14 Dec</td><td><span class="tag a">A-14</span> <span class="tag c">R-22</span> <span class="tag c">R-26</span></td><td>Age counted from the store's last receipt of the style, for now; business to confirm · APO list is review numbers only</td></tr>
+      <tr><td class="num">14 Dec</td><td><span class="tag l">L-30</span> <span class="tag c">R-21</span></td><td>Auto-approval follows the business rule only: above the tier size max goes to the allocator, everything else is auto-approved · the AED 1,000, 6-unit and other extra checks are switched off</td></tr>
+      <tr><td class="num">14 Dec</td><td><span class="tag c">R-16</span> <span class="tag l">L-33</span> <span class="tag l">L-34</span></td><td>Approval flow written down · review queue grouped by reason and store · SAP file in the business template</td></tr>
+      <tr><td class="num">12 Dec</td><td><span class="tag c">R-17</span> <span class="tag c">R-18</span> <span class="tag c">R-20</span> <span class="tag c">R-21</span> <span class="tag c">R-26</span> <span class="tag c">R-27</span></td><td>Tiers, capacity, DC-or-region, size min / max switched on in dev · APO added (country DC, back to 120%, core = CORE + YEAR) · zero sellers to a markdown list</td></tr>
+      <tr><td class="num">12 Dec</td><td><span class="tag c">R-17</span> <span class="tag c">R-25</span></td><td>Store list and grades from the tier file (70 stores): Egypt (6), City Centre Bahrain and Al Khuwair added; 9 stores without a tier removed; 5 grades changed</td></tr>
+      <tr><td class="num">11 Dec</td><td><span class="tag c">R-17–25</span> <span class="tag a">A-14–17</span></td><td>Business inputs of 8 Dec agreed, to build · "constraints" renamed business rules (C-xx → R-xx)</td></tr>
+      <tr><td class="num">7 Dec</td><td><span class="tag a">A-08</span></td><td>Current SAP season as code; launch season separate</td></tr>
+      <tr><td class="num">6 Dec</td><td><span class="tag c">R-15</span> <span class="tag c">R-09</span> <span class="tag l">L-02</span> <span class="tag l">L-30</span></td><td>A+ display needs a sale · one role per style · style speed incl. sold-out sizes · more review flags</td></tr>
+      <tr><td class="num">26 Nov</td><td><span class="tag a">A-05</span> <span class="tag c">R-05</span> <span class="tag c">R-13</span> <span class="tag l">L-18</span></td><td>Currency fix · in-process skip · consolidation cap · Return to DC list</td></tr>
+      <tr><td class="num">25 Nov</td><td><span class="tag c">R-03</span> <span class="tag c">R-11</span> <span class="tag l">L-12</span> <span class="tag l">L-13</span> <span class="tag l">L-23</span></td><td>APO 90 days · slowest giver first · faster giver keeps 28 days · keep last core size · finish size runs · DC window 28 days</td></tr>
+      <tr><td class="num">7 Oct</td><td><span class="tag c">R-04</span></td><td>No move-back within 30 days</td></tr>
+      <tr><td class="num">22 Sep</td><td><span class="tag c">R-06</span> <span class="tag a">A-09</span> <span class="tag l">L-21</span></td><td>DC first · one DC map · flat 14-day cover</td></tr>
+    </tbody>
+  </table></div>
+</section>
+</div>
+
+<!-- ===================== TAB 2 · FEEDBACK REVIEW (replace per file) ===================== -->
+<div id="feedback" role="tabpanel" aria-labelledby="tab-feedback" hidden>
+
+<section>
+  <h2>Business inputs · "8.12 Comments" and store tier file</h2>
+  <p class="muted">Comments by Gagan, 8 Dec · tier file and tiering mandate, 11 Dec · reviewed against stock of 7–10 Dec.</p>
+  <div class="kpis">
+    <div class="kpi"><div class="v">20 · 34 · 16</div><div class="k">Tier 1 · Tier 2 · NFS doors</div></div>
+    <div class="kpi"><div class="v">9</div><div class="k">rules agreed (R-17 – R-25)</div></div>
+    <div class="kpi"><div class="v">6</div><div class="k">questions open (Q2–Q7 below; Q1 answered)</div></div>
+    <div class="kpi"><div class="v">3</div><div class="k">inputs awaited</div></div>
+  </div>
+</section>
+
+<section>
+  <h2>Each input, its rule and status</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>Business input</th><th>What we do with it</th><th>Rule</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>Capacity maxed at 120–130%, each division, each store</td><td>Capacity band per store × division</td><td><span class="tag c">R-18</span></td><td><span class="tag wait">Q3: which is the stop</span></td></tr>
+      <tr><td>0 sales or &lt; 3% sell-through in 3 weeks since arrival = slow / zero seller</td><td>Measured per style × store; moves to the highest-selling door</td><td><span class="tag c">R-19</span></td><td><span class="tag ok">Agreed · 1a</span></td></tr>
+      <tr><td>DC above 50 → take from DC, else region first; DC secured for outstations</td><td>Per size; region = country; outstation = non-UAE</td><td><span class="tag c">R-20</span></td><td><span class="tag ok">Agreed · 1a</span></td></tr>
+      <tr><td>2–3 units in store; keep if sell-through is high</td><td>Kept units at a selling store</td><td><span class="tag c">R-19</span></td><td><span class="tag ok">Agreed · 1a</span></td></tr>
+      <tr><td>13-week trading, 65% target, at style level</td><td>Nike 3-month, other brands 6-month life cycle</td><td><span class="tag c">R-23</span></td><td><span class="tag wait">Q2: action at PLC end</span></td></tr>
+      <tr><td>Age: Tier 1 0–6 m, Tier 2 0–9 m, NFS 9–18 m, 18 m+ to DC</td><td>Age ladder; core exempt</td><td><span class="tag c">R-22</span></td><td><span class="tag wait">Q1: which tags are core</span></td></tr>
+      <tr><td>Stock health: core 95%, in-season 90%</td><td>Availability target for min / max</td><td><span class="tag c">R-24</span></td><td><span class="tag ok">Agreed · 2</span></td></tr>
+      <tr><td>Size min / max: Tier 1 2–5, Tier 2 1–3; above 5 ask approval</td><td>Auto-approve inside min / max; NFS as Tier 2 for now</td><td><span class="tag c">R-21</span></td><td><span class="tag ok">Agreed, to test · 1a</span></td></tr>
+      <tr><td>Store tier list (T1 / T2 / T3)</td><td>Tier per store; Egypt added</td><td><span class="tag c">R-17</span> <span class="tag c">R-25</span></td><td><span class="tag ok">Received 11 Dec</span></td></tr>
+      <tr><td>Lead time · logistics cost</td><td>Release 2</td><td><span class="tag a">A-10</span></td><td><span class="tag n">Awaited (logistics team)</span></td></tr>
+      <tr><td>Trade calendar</td><td>Forecast events and promotions</td><td>—</td><td><span class="tag n">Awaited (file)</span></td></tr>
+    </tbody>
+  </table></div>
+  <p class="muted" style="margin-top:10px">Store list check: City Centre Bahrain (3630) and Al Khuwair Muscat (3213) are tiered but not in the engine yet — we add them. NFS Olaya (2038) and NFS RAK (1406) are in the engine with no tier and almost no stock — we take them out unless told otherwise.</p>
+</section>
+
+<section>
+  <h2>Q1 · Which season tags count as core? <span class="tag ok">Answered 12 Dec: CORE + YEAR</span></h2>
+  <p>Core stock is exempt from the age ladder. Examples from today's Nike stock:</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Tag</th><th>What it is</th><th>Example · now / original season</th><th>Units</th></tr></thead>
+    <tbody>
+      <tr><td><b>CORE</b></td><td>Brand core</td><td>Nike tote bag · CORE 2026 / CORE 2024</td><td class="num">370K</td></tr>
+      <tr><td><b>YEAR</b></td><td>All-year</td><td>Elbow sleeve · YEAR 2010</td><td class="num">&lt;1K</td></tr>
+      <tr><td><b>SPCF · SUCF · FACF · HOCF</b></td><td>Carry-forward: re-tagged into a new season</td><td>Elemental backpack NKBA6032-010 · HOCF 2026 / FALL 2019</td><td class="num">306K</td></tr>
+      <tr><td><b>SPRG · SUMR · FALL · HOLI</b></td><td>Seasonal, old year kept</td><td>Dri-FIT micro trunk 3-pack · FALL 2024 / SPRG 2022</td><td class="num">—</td></tr>
+    </tbody>
+  </table></div>
+  <div class="tbl"><table>
+    <thead><tr><th>Option</th><th>Core =</th><th>Effect in Tier 1</th></tr></thead>
+    <tbody>
+      <tr><td><b>A</b></td><td>CORE + YEAR only</td><td>Carry-forward ages like seasonal: about 86K more units must leave Tier 1</td></tr>
+      <tr><td><b>B</b></td><td>CORE + YEAR + all carry-forward</td><td>About 32K units leave Tier 1 (seasonal only)</td></tr>
+      <tr><td><b>C</b></td><td>A Nike carryover flag per article</td><td>Needs the flag from Nike / master data</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>Q2 · What happens at the end of the life cycle below 65%?</h2>
+  <p><b>Example:</b> W Nike Cortez LTR Florette (NKIV5675) at Beacon, Tier 1. First received 10 Sep; Nike life cycle 3 months → ends 10 Dec. Received 95, sold 35 → <b>37% sell-through</b> against 65%. Its Tier 1 age limit is 6 months (March 2027).</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Option</th><th>On 10 Dec the engine…</th></tr></thead>
+    <tbody>
+      <tr><td><b>A</b></td><td>keeps it at Beacon until the 6-month age limit, moving units to Tier 1 doors that sell it better</td></tr>
+      <tr><td><b>B</b></td><td>moves it to Tier 2 now; Tier 1 keeps only styles on target</td></tr>
+      <tr><td><b>C</b></td><td>flags it for markdown now; moves it at the age limit if still unsold</td></tr>
+      <tr><td><b>D</b></td><td>keeps 4 weeks of Beacon's sales, sends the rest to stores where it sells better (any tier)</td></tr>
+    </tbody>
+  </table></div>
+  <p class="muted" style="margin-top:10px">Also: some Nike articles carry a 6- or 12-month life cycle in the article master. Use the article's own value, or 3 months for every Nike article?</p>
+</section>
+
+<section>
+  <h2>Q3 and Q4 · Scale</h2>
+  <div class="kpis">
+    <div class="kpi"><div class="v">75 of 201</div><div class="k">store × division above 130% capacity today (Q3: is 120% or 130% the stop?)</div></div>
+    <div class="kpi"><div class="v">186K</div><div class="k">units above the 130% band</div></div>
+    <div class="kpi"><div class="v">166–308K</div><div class="k">units aged 18 months+ (13–24% of stock) on the season / first-sale basis; 12K on last receipt (Q5)</div></div>
+    <div class="kpi"><div class="v">57%</div><div class="k">of NFS seasonal stock is 18 months+</div></div>
+  </div>
+  <p class="muted" style="margin-top:10px">Q4: sending 18-month+ stock to the DC is a large volume. Weekly batches the DC can take, or markdown first? Ages estimated from today's stock; unsold articles assumed to start at season start.</p>
+</section>
+<section>
+  <h2>Added 14 Dec · to confirm</h2>
+  <div class="rules">
+    <div class="rule"><span class="tag wait">Q5</span><div><b>How is age counted?</b><span class="d">From the store's last receipt (in dev now), its first receipt, or season start / first sale? The pull-out list is 166K units (AED 15.5M, 12% of store stock) on last receipt and 415K units (AED 48.8M, 30%) on season / first sale.</span></div></div>
+    <div class="rule"><span class="tag wait">Q6</span><div><b>SAP upload file</b><span class="d">Delivery date, External PO number, Comments text and the hub site order (L-34).</span></div></div>
+    <div class="rule"><span class="tag wait">Q7</span><div><b>Approvals</b><span class="d">Who presses Send and for which stores · the NFS approver · whether lines where the giver sells the style faster than the receiver (125 on 14 Dec) should still be checked, now that review is size only.</span></div></div>
+  </div>
+</section>
+<section>
+  <h2>Inputs still to come from business</h2>
+  <p class="muted">Ten inputs we do not have yet. Until each arrives the engine runs on the stand-in in the last column.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Input</th><th>From</th><th>What it is for</th><th>Until we have it</th></tr></thead>
+    <tbody>
+      <tr><td><b>Promotion calendar, past</b><br><span class="muted">Dates, stores, styles and discount</span></td><td>Nike business</td><td>Take promotion weeks out of the sales rate, and measure the uplift each promotion gives.</td><td>The sales rate uses every week as it is. The forecast knows public events only (Ramadan, Eid, White Friday, DSF), not Nike promotions.</td></tr>
+      <tr><td><b>Promotion calendar, future</b></td><td>Nike business</td><td>Build stock in stores before a promotion starts, and stop giving away stock a store will need.</td><td>No build-up before a promotion.</td></tr>
+      <tr><td><b>Lead time by route</b><br><span class="muted">DC to store, store to store</span></td><td>Logistics</td><td>The minimum per size and when to order, most of all for cross-border lines.</td><td>Measured from past deliveries (5 to 10 days by country) but not used. Cover is a flat 14 days.</td></tr>
+      <tr><td><b>Logistics cost per route</b></td><td>Logistics</td><td>The transfer cost test: a route ships only if it pays.</td><td>A flat AED 5 a unit, which rarely stops a move.</td></tr>
+      <tr><td><b>DC intake per week</b></td><td>Logistics</td><td>The weekly limit on pull-out volume.</td><td>No limit. The pull-out list (166K units) is for review only.</td></tr>
+      <tr><td><b>Store capacity, confirmed</b><br><span class="muted">Accessories first</span></td><td>Nike business</td><td>The capacity block: above 130% a store receives nothing in that division.</td><td>The capacity file as received. On 14 Dec 51 of 70 stores are above 130% in accessories, and Mall of the Emirates receives nothing.</td></tr>
+      <tr><td><b>SAP upload file fields</b></td><td>Business, SAP team</td><td>Delivery date, External PO number, Comments text and the order of the hub sites.</td><td>The file follows the template of 12 Dec with our own values in those fields. Nothing is uploaded.</td></tr>
+      <tr><td><b>Full-size definition</b></td><td>Nike business</td><td>Measuring stock health against the 95% and 90% targets.</td><td>Our own definition. Its percentage differs from the business Excel.</td></tr>
+      <tr><td><b>E-com reserve</b></td><td>Nike e-com</td><td>DC stock held back for online orders, if a reserve applies.</td><td>No reserve.</td></tr>
+      <tr><td><b>Approvers and senders</b></td><td>Nike business</td><td>The NFS approver, and who sends to SAP for which stores.</td><td>Tier 1 and Tier 2 approvers from the tier file. Any allocator can send for every store.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+</div>
+
+<!-- ===================== TAB 3 · INCONSISTENCIES (deck vs SSS vs our engine) ===================== -->
+<div id="align" role="tabpanel" aria-labelledby="tab-align" hidden>
+
+<section>
+  <h2>Where the Nike deck, the SSS engine and our engine differ</h2>
+  <p class="muted">Twenty rules that work differently today across the Nike business deck of 8 December, the SSS replenishment engine and the Nike stock movement engine. Each row ends with the state we recommend aligning on. Prepared 14 December for the working session with business.</p>
+</section>
+  <section>
+    <h2>How to read this tab</h2>
+    <p class="muted">Three columns describe today. The fourth is our recommendation. Three recommendations differ from what the deck says and are marked.</p>
+    <div class="src">
+      <div><b>Nike deck</b>The business inputs of 8 December and the tier file of 11 December.</div>
+      <div><b>SSS engine</b>Read from the SSS Replenishment Control Tower page (10 December data). Lead times, safety days and target cover are not shown there.</div>
+      <div><b>Our engine today</b>The test version that runs daily on 70 Nike stores. Figures use stock as at 13 December 2026.</div>
+      <div class="rec"><b>Recommended</b>One rule for Nike and SSS where possible, so both run on the same method.</div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Sales rate, minimum and maximum</h2>
+    <p class="muted">The deck sets fixed units per size. SSS and our engine work from the sales rate. These six rows decide how much a store holds.</p>
+    <div class="cmp">
+      <div class="cmp-head" aria-hidden="true"><span>Rule</span><span>Nike deck</span><span>SSS engine</span><span>Our engine today</span><span class="rec">Recommended</span></div>
+      <article class="cmp-row">
+        <h3>Sales rate window</h3>
+        <div data-l="Nike deck">Not stated. Weeks of cover uses 13 weeks.</div>
+        <div data-l="SSS engine">60% last 4 weeks plus 40% last 13 weeks.</div>
+        <div data-l="Our engine today">Three windows: 14 days for store-to-store, 28 days for DC replenishment, 13 weeks for weeks of cover.</div>
+        <div class="rec" data-l="Recommended">One sales rate per store and size, used for every movement. It uses the last 13 weeks, with each week counting 15% less than the week after it, and counts only the days the size was in stock. Rate per day = Σ (0.85<sup>k</sup> × units sold in week k back) ÷ Σ (0.85<sup>k</sup> × in-stock days in week k back), for k = 0 to 12. A forecast by style and country replaces it later.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>Sales channels</h3>
+        <div data-l="Nike deck">Not stated.</div>
+        <div data-l="SSS engine">Not shown on their page.</div>
+        <div data-l="Our engine today">Store-to-store counts retail and e-com sales. DC replenishment counts retail only.</div>
+        <div class="rec" data-l="Recommended">One set for every movement: retail plus the e-com orders the store ships.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>Minimum per size</h3>
+        <div data-l="Nike deck">Tier 1: 2 units. Tier 2 and NFS: 1 unit.</div>
+        <div data-l="SSS engine">Sales rate × (lead time + review period + safety days). At least 1 on core sizes.</div>
+        <div data-l="Our engine today">The tier minimum, but only on key sizes that sold in the last 28 days.</div>
+        <div class="rec" data-l="Recommended">The larger of the tier minimum and expected sales over lead time and review period plus safety stock. Applied to every key size of a style the store carries.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>Maximum per size</h3>
+        <div data-l="Nike deck">Tier 1: 5 units. Tier 2 and NFS: 3 units. Above it needs approval.</div>
+        <div data-l="SSS engine">Sales rate × target cover, capped per size by store grade.</div>
+        <div data-l="Our engine today">14 days of sales. The tier maximum only sends the line for approval.</div>
+        <div class="rec" data-l="Recommended"><span class="tag c">Differs from the deck</span><br>Minimum plus expected sales over the review cycle. The tier maximum caps sizes with no sales behind them. Fast sizes may go above it without approval.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>When to order</h3>
+        <div data-l="Nike deck">When stock is below minimum (implied).</div>
+        <div data-l="SSS engine">When stock plus in-transit is at or below minimum. Order up to maximum.</div>
+        <div data-l="Our engine today">Any day stock is below 14 days of sales.</div>
+        <div class="rec" data-l="Recommended">Order at or below minimum, up to maximum. This removes most single-unit lines, which are 81% of DC lines today.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>Lead time and safety stock</h3>
+        <div data-l="Nike deck">Lead time to come from logistics.</div>
+        <div data-l="SSS engine">In their formula. Values not shown.</div>
+        <div data-l="Our engine today">Lead times by country are measured (5 to 10 days) but not used. Cover is a flat 14 days.</div>
+        <div class="rec" data-l="Recommended">Actual lead time by country. Safety stock sized to the deck's stock health targets: core 95%, in-season 90%.</div>
+      </article>
+    </div>
+  </section>
+
+  <section>
+    <h2>Slow stock, age and exit</h2>
+    <p class="muted">Which stock counts as slow or old, and where it goes. Pull-out figures are review numbers for now, not for action.</p>
+    <div class="cmp">
+      <div class="cmp-head" aria-hidden="true"><span>Rule</span><span>Nike deck</span><span>SSS engine</span><span>Our engine today</span><span class="rec">Recommended</span></div>
+      <article class="cmp-row">
+        <h3>Slow and zero sellers</h3>
+        <div data-l="Nike deck">Sell-through under 3%, or no sale, after 3 weeks in the store. Measured by style and store.</div>
+        <div data-l="SSS engine">Zero sellers first, then longest since last sale. A style selling 0.8 or more units a week is never cut.</div>
+        <div data-l="Our engine today">Two definitions. Store-to-store gives from sizes with no sale in 14 days or more than 30 days of cover. Pull-out and markdown use the deck's rule.</div>
+        <div class="rec" data-l="Recommended">One definition, the deck's, for every movement. Size-level cover only decides how many units move.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>New stock protection</h3>
+        <div data-l="Nike deck">3 weeks since arrival.</div>
+        <div data-l="SSS engine">6 weeks since first sale.</div>
+        <div data-l="Our engine today">14 days before a store can give. 3 weeks before pull-out.</div>
+        <div class="rec" data-l="Recommended">3 weeks since arrival in the store, everywhere.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>Freshness</h3>
+        <div data-l="Nike deck">Age in months by tier: Tier 1 up to 6, Tier 2 up to 9, NFS 9 to 18. Above 18 months leaves all stores.</div>
+        <div data-l="SSS engine">In-season and carryover styles only. Outlets block styles 24 months or older.</div>
+        <div data-l="Our engine today">Two rules. Receiving is checked by season (current, or one back). Pull-out is checked by the age ladder. The NFS 9-month minimum is not applied.</div>
+        <div class="rec" data-l="Recommended">One rule, the age ladder, on receiving and on pull-out, including the NFS minimum. Today the two rules can disagree: a style can be sent into a store whose age limit it already exceeds.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>How age is counted</h3>
+        <div data-l="Nike deck">Not stated. The age ladder gives months by tier, but not the date the months run from.</div>
+        <div data-l="SSS engine">Not shown on their page for the 24-month outlet rule. New stock protection runs from first sale.</div>
+        <div data-l="Our engine today">From the store's last receipt of the style (last GRN), for now. Any top-up or transfer restarts the clock. Until 14 Dec it ran from the earlier of season start and first sale.</div>
+        <div class="rec" data-l="Recommended"><span class="tag wait">Business to decide</span><br>Three dates are possible, and they measure different things. <b>Launch or season start:</b> how old the style is (416K non-core units outside the age ladder). <b>First GRN to the store:</b> how long the store has had it (176K). <b>Last GRN to the store:</b> how recent the last delivery was (26K). We recommend the launch date for the age ladder, because a top-up does not make an old style new, and the store's first GRN for the 3-week new stock protection. That needs the weekly limit on pull-out volume.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>Carry-forward styles</h3>
+        <div data-l="Nike deck">Age like seasonal styles (decision of 12 December). Core is CORE and YEAR only.</div>
+        <div data-l="SSS engine">Protected and always replenished.</div>
+        <div data-l="Our engine today">As the deck.</div>
+        <div class="rec" data-l="Recommended"><span class="tag c">Differs from the deck</span><br>Exempt from the age ladder while the style carries a current-season tag. It starts ageing once it stops being re-tagged.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>Exit route</h3>
+        <div data-l="Nike deck">Tier 1 → Tier 2 → NFS → DC.</div>
+        <div data-l="SSS engine">One decision per style per country: outlet, markdown or pull back.</div>
+        <div data-l="Our engine today">Pull-out to the country's DC. The NFS step is not built. No volume limit.</div>
+        <div class="rec" data-l="Recommended"><span class="tag c">Differs from the deck</span><br>One decision per style per country, in this order: stores where it sells, a lower tier or NFS, markdown, then DC. A weekly limit on pull-out volume.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>Sell-through target</h3>
+        <div data-l="Nike deck">65% over the life cycle (Nike: 3 months).</div>
+        <div data-l="SSS engine">None.</div>
+        <div data-l="Our engine today">Measured. No action taken.</div>
+        <div class="rec" data-l="Recommended">At life-cycle end below 65%: keep 4 weeks of sales, send the rest to stores where it sells better, and flag for markdown if there are none.</div>
+      </article>
+    </div>
+  </section>
+
+  <section>
+    <h2>Capacity and sourcing</h2>
+    <p class="muted">How full a store may be, and where its stock comes from.</p>
+    <div class="cmp">
+      <div class="cmp-head" aria-hidden="true"><span>Rule</span><span>Nike deck</span><span>SSS engine</span><span>Our engine today</span><span class="rec">Recommended</span></div>
+      <article class="cmp-row">
+        <h3>Capacity</h3>
+        <div data-l="Nike deck">120% and 130% of unit capacity.</div>
+        <div data-l="SSS engine">Over above 110%, under below 85%. Slow options are not refilled when a category is over its option plan.</div>
+        <div data-l="Our engine today">The engine acts at 120% and 130%. The Store review page shows 110% and 85%. Options are shown, not acted on.</div>
+        <div class="rec" data-l="Recommended">One ladder. Under 85%: fill first. 85–110%: within. 110–120%: watch. 120–130%: no new styles. Above 130%: stop and pull back. Stop refilling slow options where a category is over its option plan.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>DC or stores first</h3>
+        <div data-l="Nike deck">The DC sends if it holds more than 50 of the size. Otherwise stores in the region go first.</div>
+        <div data-l="SSS engine">DC first. Store-to-store only when the route pays.</div>
+        <div data-l="Our engine today">As the deck.</div>
+        <div class="rec" data-l="Recommended">Keep 50 for now. Later replace it with weeks of network demand for the size: a flat 50 is too high for slow sizes and too low for fast ones.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>Store priority</h3>
+        <div data-l="Nike deck">Tiers 1 to 3.</div>
+        <div data-l="SSS engine">Grades A to D, then outlets. 10% of DC stock is kept for e-com.</div>
+        <div data-l="Our engine today">Scarce DC stock goes by grade. Approval goes by tier. No e-com reserve.</div>
+        <div class="rec" data-l="Recommended">One ranking: tier, then grade within tier, then sales rate. E-com reserve to be agreed with Nike e-com.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>Cross-border</h3>
+        <div data-l="Nike deck">Not stated.</div>
+        <div data-l="SSS engine">Sent for review.</div>
+        <div data-l="Our engine today">Automatic from the UAE DC.</div>
+        <div class="rec" data-l="Recommended">Automatic where the UAE DC is the normal source (Kuwait, Qatar, Oman). Review only when KSA or Bahrain fall back on it.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>Transfer cost</h3>
+        <div data-l="Nike deck">Logistics cost to come.</div>
+        <div data-l="SSS engine">A route ships only if cost is at most 3% of retail value, margin is positive and it carries a minimum number of units.</div>
+        <div data-l="Our engine today">AED 5 a unit. It rarely stops a move.</div>
+        <div class="rec" data-l="Recommended">The SSS route test, with real cost per route from logistics: a cost limit and a minimum number of units per route.</div>
+      </article>
+    </div>
+  </section>
+
+  <section>
+    <h2>Size runs and approval</h2>
+    <div class="cmp">
+      <div class="cmp-head" aria-hidden="true"><span>Rule</span><span>Nike deck</span><span>SSS engine</span><span>Our engine today</span><span class="rec">Recommended</span></div>
+      <article class="cmp-row">
+        <h3>Full size</h3>
+        <div data-l="Nike deck">Stock health targets: core 95%, in-season 90%.</div>
+        <div data-l="SSS engine">At least 1 unit on core sizes.</div>
+        <div data-l="Our engine today">Moves protect full size runs. The health targets are not measured. Our full-size percentage differs from the business Excel.</div>
+        <div class="rec" data-l="Recommended">Agree one full-size definition, then measure stock health against 95% and 90% on it.</div>
+      </article>
+      <article class="cmp-row">
+        <h3>Approval</h3>
+        <div data-l="Nike deck">Inside minimum and maximum is automatic. Otherwise the tier's approver.</div>
+        <div data-l="SSS engine">Each line is automatic, for review or blocked, by exception type.</div>
+        <div data-l="Our engine today">Automatic when stock after the move stays within the tier maximum. The other triggers (value, quantity, sales) were switched off on 14 Dec.</div>
+        <div class="rec" data-l="Recommended">Automatic when within minimum and maximum or supported by sales. Review by exception type. Blocked lines shown with the reason. Pull-outs get their own approval step.</div>
+      </article>
+    </div>
+  </section>
+
+  <section>
+    <h2>What the latest run shows</h2>
+    <p class="muted">70 Nike stores, 1.37M units on hand, stock as at 13 December 2026.</p>
+    <div class="facts">
+      <div class="fact"><div class="v">2.2K of 20.2K</div><div class="k">Tier 1 key sizes below the minimum of 2 that the DC could cover, and that get a line today. 48.7K key sizes are below 2 in total.</div></div>
+      <div class="fact"><div class="v">283K units</div><div class="k">Sit above the tier maximum, 21% of store stock. Nothing brings them back down.</div></div>
+      <div class="fact"><div class="v">2%</div><div class="k">Of sales-driven DC lines need more than the tier maximum to cover 14 days of sales.</div></div>
+      <div class="fact"><div class="v">81%</div><div class="k">Of DC lines are a single unit, because the engine orders on any shortfall.</div></div>
+      <div class="fact"><div class="v">166K units</div><div class="k">On the pull-out list: 12% of store stock, AED 15.5M at cost. 141K of it is stores above 120% of capacity; 26K is age. Review numbers only.</div></div>
+      <div class="fact"><div class="v">26K units</div><div class="k">Of non-core stock sit outside the age ladder when age runs from the store's last receipt. On the earlier basis it was 416K.</div></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>What we need from business</h2>
+    <div class="two">
+      <div>
+        <h3>To agree or change</h3>
+        <ul>
+          <li><b>Carry-forward styles.</b> Exempt from the age ladder while they carry a current-season tag.</li>
+          <li><b>Fast sizes.</b> Allowed above the tier maximum without approval when sales support it.</li>
+          <li><b>Pull-outs.</b> A weekly limit on volume, and one exit decision per style per country.</li>
+          <li><b>How age is counted.</b> For now it runs from the last time the store received the style, which puts 26K non-core units outside the age ladder. Any top-up or transfer restarts that clock. From the first receipt in the store it would be 176K; from the earlier of season start and first sale, 416K. Which date should it be?</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Inputs to send</h3>
+        <ul>
+          <li><b>Promotion calendar</b>, past and future.</li>
+          <li><b>Lead time</b> by route, from logistics.</li>
+          <li><b>Logistics cost</b> per route, for the transfer cost test.</li>
+          <li><b>DC intake per week</b>, for the pull-out limit.</li>
+          <li><b>Store capacity</b>, confirmed, accessories first.</li>
+          <li><b>SAP upload file</b> fields to confirm.</li>
+          <li>The <b>full-size definition</b> behind the business Excel.</li>
+          <li>The <b>e-com reserve</b> for Nike, if one applies.</li>
+          <li><b>Approver names</b> for NFS stores, and who sends for which stores.</li>
+        </ul>
+        <p class="muted" style="font-size:13px;margin-top:8px">What each one is for, and what the engine does until it arrives: Business inputs tab.</p>
+      </div>
+    </div>
+  </section>
+
+<section>
+  <p class="muted" style="font-size:13px">The SSS column reflects what their page shows and may not cover every rule in their engine.</p>
+</section>
+</div>
+
+<div id="plc" role="tabpanel" aria-labelledby="tab-plc" hidden>
+
+<section>
+  <h2>Steering each article to its sell-through target</h2>
+  <p class="muted">Our recommendation, prepared 16 December. It is in the test app as a read-only page called Sell-through. It does not change any replenishment, store-to-store or pull-out line the engine produces, and nothing on it reaches the review queue or SAP.</p>
+</section>
+
+<section>
+  <h2>The idea</h2>
+  <p class="muted">Each article has a life (3 or 6 months from the start of its season) and a sell-through target at the end of it (75%). The page shows where the article is in that life, whether it is on pace, and the one decision that steers it towards the target. Stock that is left when the life ends goes to factory stores.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Stage of life</th><th>When</th><th>What happens</th></tr></thead>
+    <tbody>
+      <tr><td><b>Launch</b></td><td>First 3 weeks in the country</td><td>Too early to judge. Stock stays where it is and selling stores are topped up.</td></tr>
+      <tr><td><b>Early, mid, late life</b></td><td>Each third of the life</td><td>Sell-through is compared with the pace needed for the target.</td></tr>
+      <tr><td><b>Life over</b></td><td>After 13 weeks (3 months) or 26 weeks (6 months)</td><td>What is left in full-price stores and the DC goes to factory stores.</td></tr>
+      <tr><td><b>Core or long life</b></td><td>No end date</td><td>Kept in stock; not steered to a target.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section>
+  <h2>How pace is judged</h2>
+  <ul>
+    <li><b>Sell-through</b> is units sold ÷ units received. It is read from the weekly sell-through tables, not recalculated: the country figure, or the store-level figure where the country figure is missing, under 5 units or above 100%.</li>
+    <li><b>Expected by now</b> = target × share of the life that has passed. Week 7 of 13 expects 40%.</li>
+    <li><b>Projected at end</b> = (sold + weekly sales rate × weeks left) ÷ received, limited by the stock available.</li>
+    <li><b>Status</b>: target met, on pace, slightly behind (within 10 points of target) or behind.</li>
+    <li>A life starts at the start of the article's season, or at its first receipt in the country if that is later. An article with no life on record is treated as 3 months and 75%.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>The decision for each article</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>Decision</th><th>When</th></tr></thead>
+    <tbody>
+      <tr><td><b>On track, no action</b></td><td>On pace or target met, and no store is short.</td></tr>
+      <tr><td><b>Keep replenishing from the DC</b></td><td>On pace, stores sell more than they hold and the DC has stock.</td></tr>
+      <tr><td><b>Push DC stock to selling stores</b></td><td>Behind, and DC stock can cover most of the gap in stores that sell it.</td></tr>
+      <tr><td><b>Move from slow stores to selling stores</b></td><td>Behind, some stores hold stock they will not sell in the rest of the life, and others would sell more.</td></tr>
+      <tr><td><b>Widen distribution to more stores</b></td><td>Behind, and few full-price stores carry it.</td></tr>
+      <tr><td><b>Flag for markdown</b></td><td>Behind, and moving stock recovers less than half of the gap. A flag only; no price is proposed.</td></tr>
+      <tr><td><b>Send remaining to factory stores</b></td><td>Life over.</td></tr>
+    </tbody>
+  </table></div>
+  <p class="muted">Beside each decision the page shows what the engine already proposes for that article today (DC top-up, store-to-store, pull-out list), so gaps between the two are visible.</p>
+</section>
+
+<section>
+  <h2>What the first run shows</h2>
+  <p class="muted">Stock as at 14 December 2026, all seven countries, Nike stores.</p>
+  <ul>
+    <li><b>Most articles in their life are behind.</b> Of 15,503 article and country pairs in their life, 9,686 are behind the pace, 2,744 are on pace or have met the target, and 3,073 have no usable reading.</li>
+    <li><b>Moving stock closes little of the gap.</b> Articles behind are 373K units short at today's pace. Moving stock to where it sells recovers about 22K of that (6%).</li>
+    <li><b>A quarter of full-price stock is past its life.</b> By stage: core 34%, life over 26%, late life 22%, mid life 10%, launch and early life 8%.</li>
+    <li><b>The target is rarely met today.</b> For the 2026 seasons that have ended, 12% to 27% of 3-month articles reached 75%; the typical article reached 45% to 59%.</li>
+    <li><b>The projection is a guide, not a forecast.</b> Tested 4 weeks ahead it was 14% low in total and about 60% off for a single article.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>To confirm with business</h2>
+  <ul>
+    <li>Is 75% in 3 months the right target, given how few articles reach it today?</li>
+    <li>Should a carry-forward article restart its life each season, as assumed here?</li>
+    <li>The sell-through figure for Nike stores includes Nike factory stores. Should the target count full-price stores only?</li>
+    <li>A store new to an article is assumed to sell it at half the pace of stores that carry it. This is untested.</li>
+    <li>The country sell-through figure is above 100% or near zero for many articles in smaller countries, because received units are shared out by country.</li>
+  </ul>
+</section>
+</div>
+
+</main>
+<footer><div class="wrap">Test version, updated 14 Dec 2026 (dev) · business inputs of 8 Dec added 11 Dec · the live app still runs the version from before the 25 Nov validation. Owner: Data &amp; AI team.</div></footer>
+
+<script>
+(function () {
+  var tabs = { rules: document.getElementById('tab-rules'), feedback: document.getElementById('tab-feedback'), align: document.getElementById('tab-align'), plc: document.getElementById('tab-plc') };
+  function show(name) {
+    if (!tabs[name]) name = 'rules';
+    Object.keys(tabs).forEach(function (k) {
+      var on = k === name;
+      tabs[k].setAttribute('aria-selected', on ? 'true' : 'false');
+      document.getElementById(k).hidden = !on;
+    });
+  }
+  Object.keys(tabs).forEach(function (k) {
+    tabs[k].addEventListener('click', function () { show(k); if (location.hash !== '#' + k) history.replaceState(null, '', '#' + k); });
+  });
+  window.addEventListener('hashchange', function () { show(location.hash.slice(1)); });
+  show(location.hash.slice(1));
+})();
+</script>

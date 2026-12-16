@@ -25,3 +25,7 @@ credentials/
 *.pbix
 *.abf
 .pbi/
+# Over GitHub's 100 MB file limit
+SP27 - Beacon Assortment Men's RUN.TRAIN.pptx
+# Old notebook copies (would be read as current logic)
+pipeline/notebooks/.bak_week2/

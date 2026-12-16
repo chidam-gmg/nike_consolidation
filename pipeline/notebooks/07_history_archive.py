@@ -52,6 +52,10 @@ def archive(src: str):
 
 for src in ["run_stats", "recommendations", "held", "not_moved"]:
     archive(src)
+# validation 2026-11-25: point 5 return-to-DC review list and point 9 in-process skips, kept per run for the app/export
+for src in ["return_to_dc", "inprocess_block"]:
+    if spark.catalog.tableExists(f"{FQ}.{src}"):
+        archive(src)
 
 # COMMAND ----------
 # Retention: keep only the most recent NOT_MOVED_KEEP_RUNS runs in not_moved_history (the ~570K-rows/run

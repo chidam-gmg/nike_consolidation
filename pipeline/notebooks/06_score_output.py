@@ -16,7 +16,18 @@ CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALO
 cfg = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.run_config").collect()}
 MOVE_COST = float(cfg["MOVEMENT_COST_PER_UNIT"]); SELL_FACTOR = float(cfg["SELL_THROUGH_FACTOR"])
 TARGET = int(cfg["TARGET_COVER_DAYS"])
-print(f"MOVEMENT_COST_PER_UNIT={MOVE_COST}  SELL_THROUGH_FACTOR={SELL_FACTOR}")
+PROTECT = int(cfg["PROTECT_COVER_DAYS"])
+# Business rules of 8 Dec (week 2): R-17 tier + approver on every line; R-21 auto-approve when the store stays within its
+# tier's size MAX after the move (Tier 1: 5, Tier 2 / NFS: 3); above MAX needs approval. Off unless BUSINESS_RULES_ON = Y.
+BR = ({r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_business_rules").collect()}
+      if spark.catalog.tableExists(f"{FQ}.cfg_business_rules") else {})
+RULES_ON = (BR.get("BUSINESS_RULES_ON", "N").strip().upper() == "Y")
+def _mm(t, k, d): return int(BR.get(f"TIER{t}_SIZE_{k}", d))
+TIER_SQL = (f"(SELECT store_code AS store_id, tier, approver, CASE tier WHEN 1 THEN {_mm(1,'MAX',5)} WHEN 2 THEN {_mm(2,'MAX',3)} "
+            f"ELSE {_mm(3,'MAX',3)} END AS size_max FROM {FQ}.cfg_store_tier)" if RULES_ON else
+            "(SELECT CAST(NULL AS STRING) AS store_id, CAST(NULL AS INT) AS tier, CAST(NULL AS STRING) AS approver, "
+            "CAST(NULL AS INT) AS size_max WHERE 1 = 0)")
+print(f"MOVEMENT_COST_PER_UNIT={MOVE_COST}  SELL_THROUGH_FACTOR={SELL_FACTOR}  BUSINESS_RULES_ON={RULES_ON}")
 
 # Parent (generic article) name without the size — product master MATL_CAT='01' row of RT_CONFMAT; fallback (~2.5%
 # of parents have no 01 row/name) = child name with the trailing ", <size>" stripped. Display only (business 2026-10-09).
@@ -59,7 +70,8 @@ gdr AS (
   FROM prod_mena.gold.mena_sports_product_master_view p WHERE p.MATL_CAT = '02'
 ),
 pros AS (   -- parent-level ROS per store × parent (sum of article ROS) — repeats across the parent's sizes
-  SELECT store_id, generic_article, SUM(ros) AS parent_ros FROM {FQ}.stock_classified GROUP BY store_id, generic_article
+  SELECT store_id, generic_article, SUM(ros) AS parent_ros FROM {FQ}.sales_demand   -- all sizes incl. sold-out (fix 2026-12-06)
+  WHERE generic_article IS NOT NULL GROUP BY store_id, generic_article
 ),
 sizes AS (   -- current in-stock sizes per store × parent, e.g. 'S, M, L'
   SELECT store_id, generic_article,
@@ -86,6 +98,22 @@ run_post AS (     -- key-size count before (ATP + in-transit) vs after all moves
   FROM {FQ}.position_post_move p JOIN {FQ}.art_size_key ak ON ak.article_code = p.article_code
   GROUP BY p.store_id, p.generic_article
 ),
+dc_used AS (   -- this run's DC draws per pool (replen lines that ship + full-size top-ups)
+  SELECT pool_id, article_code, SUM(q) AS q FROM (
+    SELECT primary_pool AS pool_id, article_code, alloc_primary AS q FROM {FQ}.replen_final
+    WHERE final_qty >= 1 AND primary_pool IS NOT NULL
+    UNION ALL SELECT 'HUB', article_code, alloc_hub FROM {FQ}.replen_final WHERE final_qty >= 1
+    UNION ALL SELECT primary_pool, article_code, alloc_primary FROM {FQ}.fullsize_topup WHERE primary_pool IS NOT NULL
+    UNION ALL SELECT 'HUB', article_code, alloc_hub FROM {FQ}.fullsize_topup
+  ) GROUP BY pool_id, article_code
+),
+dc_left AS (   -- saleable DC stock per country (its pools, as warehouse_stock) left after those draws
+  SELECT dc.country, ps.article_code, SUM(GREATEST(ps.pool_atp - COALESCE(u.q, 0), 0)) AS wh_atp
+  FROM (SELECT DISTINCT country, pool_id FROM {FQ}.cfg_replen_dc) dc
+  JOIN {FQ}.dc_pool_stock ps ON ps.pool_id = dc.pool_id
+  LEFT JOIN dc_used u ON u.pool_id = ps.pool_id AND u.article_code = ps.article_code
+  GROUP BY dc.country, ps.article_code
+),
 scored AS (
   SELECT
     m.country, m.generic_article AS parent_article, m.article_code AS article, pn.generic_article_name, g.article_name, m.product_size AS size,
@@ -101,6 +129,7 @@ scored AS (
     m.donor_store, m.donor_store_name, m.donor_bu, m.donor_grade,
     m.receiver_store, m.receiver_store_name, m.receiver_bu, m.receiver_grade,
     m.recommended_qty, m.donor_class AS reason,
+    COALESCE(wsr.wh_atp, 0) AS dc_available,   -- saleable DC stock left for the country AFTER this run's DC transfers (point 7)
     m.donor_effective_stock            AS donor_stock,
     m.receiver_effective_stock         AS receiver_stock,
     -- P2 (2026-07-24): a receiver fed by several donors must reflect ALL incoming, not this row only.
@@ -128,6 +157,7 @@ scored AS (
     rr.keys_before AS receiver_run_before, rr.keys_after AS receiver_run_after,
     ROUND(m.recommended_qty * COALESCE(m.receiver_net_sales_per_unit, 0) * {SELL_FACTOR}, 2) AS expected_sales_uplift,
     ROUND(m.recommended_qty * {MOVE_COST}, 2) AS movement_cost,
+    dtr.tier AS donor_tier, rtr.tier AS receiver_tier, rtr.approver, rtr.size_max AS receiver_size_max,
     m.as_of_date
   FROM {FQ}.match_reshaped m
   LEFT JOIN cat c ON m.article_code = c.article_code
@@ -148,8 +178,13 @@ scored AS (
   LEFT JOIN run_post rr ON rr.store_id = m.receiver_store AND rr.generic_article = m.generic_article
   LEFT JOIN pros dpr ON dpr.store_id = m.donor_store    AND dpr.generic_article = m.generic_article
   LEFT JOIN pros rpr ON rpr.store_id = m.receiver_store AND rpr.generic_article = m.generic_article
+  LEFT JOIN dc_left wsr ON wsr.country = m.country AND wsr.article_code = m.article_code
+  LEFT JOIN {TIER_SQL} dtr ON dtr.store_id = m.donor_store
+  LEFT JOIN {TIER_SQL} rtr ON rtr.store_id = m.receiver_store
 )
-SELECT *, ROUND(expected_sales_uplift - movement_cost, 2) AS net_benefit
+SELECT *, ROUND(expected_sales_uplift - movement_cost, 2) AS net_benefit,
+       CASE WHEN receiver_size_max IS NULL THEN NULL      -- R-21: receiver stays within its tier's size MAX after the move
+            WHEN receiver_stock_post_move + receiver_intransit <= receiver_size_max THEN 'Y' ELSE 'N' END AS auto_approve
 FROM scored
 -- C9 net-benefit gate applies to ordinary moves; consolidated DISPLAY moves (whole run to the primary
 -- receiver so a cut donor is emptied and the receiver displays the full ladder) are justified by display,
@@ -178,7 +213,8 @@ spark.sql(f"""CREATE OR REPLACE TEMP VIEW _enr_gdr AS
          TRIM(p.`/BIC/ZRWGH2_T`) AS division
   FROM prod_mena.gold.mena_sports_product_master_view p WHERE p.MATL_CAT = '02'""")
 spark.sql(f"""CREATE OR REPLACE TEMP VIEW _enr_pros AS
-  SELECT store_id, generic_article, SUM(ros) AS parent_ros FROM {FQ}.stock_classified GROUP BY store_id, generic_article""")
+  SELECT store_id, generic_article, SUM(ros) AS parent_ros FROM {FQ}.sales_demand   -- all sizes incl. sold-out (fix 2026-12-06)
+  WHERE generic_article IS NOT NULL GROUP BY store_id, generic_article""")
 spark.sql(f"""CREATE OR REPLACE TEMP VIEW _enr_sizes AS
   SELECT store_id, generic_article, array_join(transform(array_sort(collect_set(struct(
            CASE WHEN product_size RLIKE '^[0-9]+([.][0-9]+)?$' THEN CAST(product_size AS DOUBLE)
@@ -225,7 +261,8 @@ FROM (
   SELECT *, d_end - donor_can_give AS d_start FROM (
     SELECT *, SUM(donor_can_give) OVER (
                PARTITION BY country, article_code
-               ORDER BY dead_rank ASC, donor_cover_days DESC, donor_store ASC
+               -- same donor order as 04 (validation points 6/8): slowest seller first, then style speed
+               ORDER BY donor_ros ASC, donor_parent_ros ASC, donor_can_give DESC, donor_cover_days DESC, donor_store ASC
                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS d_end
     FROM (
       SELECT dp.country, dp.article_code, dp.generic_article, dp.product_size,
@@ -233,7 +270,7 @@ FROM (
              dp.store_grade AS donor_grade, dp.classification AS donor_class,
              dp.cover_days AS donor_cover_days, dp.ros AS donor_ros,
              dp.effective_stock AS donor_effective_stock, dp.unit_cost_aed, dp.donor_can_give,
-             CASE WHEN dp.classification = 'DEAD' THEN 0 ELSE 1 END AS dead_rank
+             COALESCE(dp.parent_ros, 0) AS donor_parent_ros
       FROM {FQ}.donor_pool dp
       LEFT ANTI JOIN (SELECT DISTINCT donor_store AS store_id, article FROM {FQ}.recommendations) mv
              ON mv.store_id = dp.store_id AND mv.article = dp.article_code
@@ -241,6 +278,8 @@ FROM (
              ON sk.donor_store = dp.store_id AND sk.generic_article = dp.generic_article
       LEFT ANTI JOIN (SELECT DISTINCT donor_store AS store_id, article_code FROM {FQ}.held_receiver_curve) rc
              ON rc.store_id = dp.store_id AND rc.article_code = dp.article_code  -- receiver-cut held (Part C) owns these
+      LEFT ANTI JOIN {FQ}.dual_role_block rb                                 -- not a donor this run (one role per style)
+             ON rb.store_id = dp.store_id AND rb.generic_article = dp.generic_article
       WHERE dp.donor_can_give > 0
     )
   )
@@ -249,7 +288,7 @@ JOIN (
   SELECT *, r_end - receiver_can_take AS r_start FROM (
     SELECT *, SUM(receiver_can_take) OVER (
                PARTITION BY country, article_code
-               ORDER BY receiver_can_take DESC, receiver_store ASC
+               ORDER BY receiver_ros DESC, receiver_can_take DESC, receiver_store ASC   -- fastest receiver first, as 04
                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS r_end
     FROM (
       SELECT country, article_code, store_id AS receiver_store, store_name AS receiver_store_name,
@@ -261,6 +300,9 @@ JOIN (
       UNION ALL
       SELECT country, article_code, store_id, store_name, receiver_can_take, ros, 'Move-back <30d'
       FROM {FQ}.moveback_recv_block WHERE receiver_can_take > 0
+      UNION ALL
+      SELECT country, article_code, store_id, store_name, receiver_can_take, ros, 'In process (approved / sent <2d)'
+      FROM {FQ}.inprocess_recv_block WHERE receiver_can_take > 0
     )
   )
 ) ri2
@@ -334,8 +376,13 @@ b1 AS (   -- donor-eligible, not moved, not held → no receiver needs a full un
          dp.article_code AS article, dp.product_size AS size, dp.classification AS class,
          dp.effective_stock, dp.intransit_qty, dp.unit_cost_aed,
          ROUND(dp.ros,4) AS ros, ROUND(dp.cover_days,2) AS cover_days,
-         'Not moved - no receiving store needs this size' AS not_moved_reason
+         CASE WHEN rb.store_id IS NOT NULL
+              THEN 'Not moved - store needs other sizes of this style'      -- one role per store × style (03)
+              WHEN dp.donor_can_give < 1 AND dp.effective_stock - dp.ros * {PROTECT} >= 1
+              THEN 'Not moved - last unit of a core size (style still sells here)'
+              ELSE 'Not moved - no receiving store needs this size' END AS not_moved_reason
   FROM {FQ}.donor_pool dp
+  LEFT JOIN {FQ}.dual_role_block rb ON rb.store_id = dp.store_id AND rb.generic_article = dp.generic_article
   LEFT ANTI JOIN (SELECT DISTINCT donor_store AS store_id, article FROM {FQ}.recommendations) mv
          ON mv.store_id = dp.store_id AND mv.article = dp.article_code
   LEFT ANTI JOIN (SELECT DISTINCT donor_store AS store_id, article FROM {FQ}.held) hl
