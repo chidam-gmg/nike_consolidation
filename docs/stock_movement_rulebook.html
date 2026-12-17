@@ -206,7 +206,8 @@ footer { padding-block: 32px 48px; color: var(--ink-2); font-size: 13px; }
       <tr><td><span class="tag a">A-16</span></td><td>Life cycle from the article master: Nike 3 months, other brands 6.</td><td>Some Nike articles carry 6 or 12 months: open.</td></tr>
       <tr><td><span class="tag a">A-17</span></td><td>NFS stores use the Tier 2 size min / max until business sets their own.</td><td>Assumption.</td></tr>
       <tr><td><span class="tag a">A-18</span></td><td>Launch date = the later of the season's Retail Intro Date (Nike season files, Spring 2026 to Fall 2027) and the first receipt at any store. A carry-over gets a new life each season it is listed in; with old stock already in stores, the life starts on the intro date. Not in the files → first store receipt. Used for the article life cycle since 17 Dec; age for pull-outs still follows A-14.</td><td>Stop-gap until the launch date is kept in the SAP article master. The files cover 93% of 2026 seasonal store stock.</td></tr>
-      <tr><td><span class="tag a">A-19</span></td><td>Sell-through per life, by BU = units sold in the life ÷ (units sold in the life + on hand now + sent to the outlet in the life). The life starts at the launch date. Leftover and new stock count together; on hand includes the BU's share of DC stock. Kept in its own table, per article × BU × country.</td><td>Separate from the weekly sell-through e-mail, which is unchanged and reads every article from March 2024. Not yet used for the decisions on the Sell-through page.</td></tr>
+      <tr><td><span class="tag a">A-19</span></td><td>Sell-through per life, by BU = units sold in the life ÷ (units sold in the life + on hand now + sent to the outlet in the life). The life starts at the launch date. Leftover and new stock count together; on hand includes the BU's share of DC stock. Kept in its own table, per article × BU × country. Since 18 Dec the Sell-through page judges on it for the Nike stores BU.</td><td>Separate from the weekly sell-through e-mail, which is unchanged and reads every article from March 2024.</td></tr>
+      <tr><td><span class="tag a">A-20</span></td><td>Pace is judged against the measured sales curve, not a straight line: 30% of a 13-week life's sales come by the end of week 3, about half by week 5 and 73% by week 8. Measured on new 3-month articles in full-price Nike stores, per division.</td><td>Longer lives use the same curve at the same fraction of their life. Rebuilt every day.</td></tr>
     </tbody>
   </table></div>
 </section>
@@ -299,6 +300,7 @@ footer { padding-block: 32px 48px; color: var(--ink-2); font-size: 13px; }
     <thead><tr><th>Date</th><th>Rule</th><th>Change</th></tr></thead>
     <tbody>
       <tr><td class="num">17 Dec</td><td><span class="tag c">R-18</span> <span class="tag c">R-26</span></td><td>Capacity locked on the FALL27 capacity file (v4) for the 59 stores it lists · utilisation = ATP on hand + in transit − stock SAP already marks for pull-out, in units and in options · business remark of 16 Dec: 130% is the stop, Beacon stops at 150% · from the 18 Dec run</td></tr>
+      <tr><td class="num">18 Dec</td><td><span class="tag a">A-19</span> <span class="tag a">A-20</span></td><td>Sell-through page now judges on the sell-through per life of the Nike stores BU, with pace against the measured sales curve instead of a straight line</td></tr>
       <tr><td class="num">18 Dec</td><td><span class="tag a">A-19</span> <span class="tag c">R-23</span></td><td>Sell-through per life by BU added in its own table: sold in the life ÷ (sold + on hand now + sent to the outlet) · the weekly sell-through e-mail is unchanged · the sell-through target becomes a guardrail with a margin test on every action (to build)</td></tr>
       <tr><td class="num">17 Dec</td><td><span class="tag a">A-18</span> <span class="tag c">R-23</span></td><td>Launch date added: the later of the season's Retail Intro Date (Nike season files) and the first receipt at any store · carry-overs get a new life each season they are listed in · at life end an article listed in a next season is held, not sent to factory stores · age for pull-outs unchanged</td></tr>
       <tr><td class="num">17 Dec</td><td><span class="tag n">Engine</span></td><td>This engine now runs every day at 07:15 GST and is the one the app shows. The earlier 9-store version is retired. No rule or number in this rulebook changed</td></tr>
@@ -695,12 +697,12 @@ footer { padding-block: 32px 48px; color: var(--ink-2); font-size: 13px; }
 <section>
   <h2>How pace is judged</h2>
   <ul>
-    <li><b>Sell-through</b> is units sold ÷ units received. It is read from the weekly sell-through tables, not recalculated: the country figure, or the store-level figure where the country figure is missing, under 5 units or above 100%.</li>
-    <li><b>Expected by now</b> = target × share of the life that has passed. Week 7 of 13 expects 40%.</li>
-    <li><b>Projected at end</b> = (sold + weekly sales rate × weeks left) ÷ received, limited by the stock available.</li>
+    <li><b>Sell-through</b> is read per life for the Nike stores BU: units sold in the life ÷ (units sold + on hand now, with its share of DC stock, + sent to the outlet). Leftover and new stock count together.</li>
+    <li><b>Expected by now</b> = target × the share of a life's sales that normally comes by this point. Sales are front-loaded: week 5 of 13 expects about half of the target, not 38%.</li>
+    <li><b>Projected at end</b> = (sold + what today's weekly rate still yields as sales slow along the curve) ÷ what the BU had available, limited by the stock it holds.</li>
     <li><b>Status</b>: target met, on pace, slightly behind (within 10 points of target) or behind.</li>
     <li>A life starts at the article's <b>launch date</b>: the later of the season's Retail Intro Date (Nike season files) and its first receipt at any store (since 17 Dec). The clock runs in a country once that country has received the article. An article with no life on record is treated as 3 months and 75%.</li>
-    <li><b>Carry-overs</b> get a new life each season they are listed in, starting on that season's intro date when old stock is already in stores. At the end of a life, an article listed in a next season is held for it; only articles not listed again go to factory stores. A sell-through per life, by BU, is now kept beside the whole-history reading (A-19); the stages and decisions on this page still use the whole-history reading until the switch is made.</li>
+    <li><b>Carry-overs</b> get a new life each season they are listed in, starting on that season's intro date when old stock is already in stores. At the end of a life, an article listed in a next season is held for it; only articles not listed again go to factory stores. Since 18 Dec they are judged on the sell-through of the season they are in (A-19), with the old stock left at season start counted in.</li>
   </ul>
 </section>
 
@@ -731,6 +733,7 @@ footer { padding-block: 32px 48px; color: var(--ink-2); font-size: 13px; }
     <li><b>The target is rarely met today.</b> For the 2026 seasons that have ended, 12% to 27% of 3-month articles reached 75%; the typical article reached 45% to 59%.</li>
     <li><b>The projection is a guide, not a forecast.</b> Tested 4 weeks ahead it was 14% low in total and about 60% off for a single article.</li>
     <li><b>Update, 17 Dec: launch date.</b> With a life per season for carry-overs, life-over stock in full-price stores is 24% (26% under the earlier rule). 1,027 article and country pairs (15K units) are past their life but listed in a 2027 season, and are held.</li>
+    <li><b>Update, 18 Dec: per-life reading and real sales curve.</b> Of 13,305 article and country pairs in their life, 9,551 are behind, 544 slightly behind, 1,426 on pace or at target, and 1,784 have no reading. Articles behind are 404K units short at today's pace; moving stock recovers about 24K of that (6%).</li>
   </ul>
 </section>
 

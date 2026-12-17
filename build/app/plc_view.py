@@ -102,7 +102,7 @@ def _why(r: pd.Series) -> str:
     if d.startswith("Allocate"):
         return f"{_n(r['dc_stock'])} units are at the DC and none have reached full-price stores yet."
     if d.startswith("No sell-through"):
-        return "The sell-through tables have no usable reading for this article in this country."
+        return "There is no usable sell-through reading for this article in this country."
     return ""
 
 
@@ -128,7 +128,7 @@ def _card(r: pd.Series, t: dict) -> str:
         <div class="pl-status" style="background:{t[tone + '_soft'] if tone != 'dim' else t['soft']};color:{t[tone]}">{html.escape(r['status'])}</div></div>
       <div class="pl-stage"><b>{html.escape(r['stage'])}</b> · {when}</div>{bar}
       <div class="bf-figs pl-3">
-        <div class="bf-fig"><div class="l">Sold so far</div><div class="v">{_pct(r['st_now'])}</div><div class="s">{_n(r['sold'])} of {_n(r['delivered'])} received</div></div>
+        <div class="bf-fig"><div class="l">Sold so far</div><div class="v">{_pct(r['st_now'])}</div><div class="s">{_n(r['sold'])} of {_n(r['delivered'])} available in this life</div></div>
         <div class="bf-fig"><div class="l">Expected by now</div><div class="v">{_pct(r['target_to_date'])}</div><div class="s">target {_pct(r['target'])} at end of life</div></div>
         <div class="bf-fig"><div class="l">Left to sell</div><div class="v">{_n(r['store_stock'])}</div><div class="s">in stores, plus {_n(r['dc_stock'])} at the DC</div></div>
       </div>
@@ -145,8 +145,9 @@ def _detail(r: pd.Series):
         except Exception as e:
             st.info(f"Store detail unavailable: {e}")
             return
-        src = {"Country table": "country sell-through table", "Store table": "store sell-through table"}.get(r["st_source"], "no reading")
-        st.caption(f"Engine today: {_engine(r)}. Sell-through read from the {src}.")
+        src = {"Life, by BU": "this life for the Nike stores BU: sold ÷ (sold + on hand, with its DC share, + sent to the outlet)",
+               "Country table": "the country sell-through table", "Store table": "the store sell-through table"}.get(r["st_source"], "no reading")
+        st.caption(f"Engine today: {_engine(r)}. Sell-through: {src}.")
         if ss.empty:
             st.caption("No store holds or sold this article in the last 13 weeks.")
             return

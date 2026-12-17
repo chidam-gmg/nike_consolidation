@@ -414,8 +414,9 @@ share is biased low. Structural finding (thin country DCs, UAE=85% of DC stock) 
 - **Built 18 Dec.** `plc_life_sell_through` (rulebook A-19), a separate table built by the scorecard job: sold in the
   life ÷ (sold + on hand now + sent to the outlet), per style-colour × BU × country. The e-mail's job and tables are
   read only. Loader: `build_life_st()` in `pipeline/dev/plc_build.py` and notebook 20.
-- **Open: use it.** The scorecard's status and decisions still read the e-mail's number. Switching them is the next
-  step of the life-cycle work (reference sales curve, margin test, decision points).
+- **In use since 18 Dec.** The scorecard's status and decisions read it for the Nike stores BU, with pace judged against
+  the measured sales curve (`plc_reference_curve`, rulebook A-20). Still to build: the margin test and the decision points.
+- **Open: curve for longer lives.** 6- and 12-month articles use the 3-month curve at the same fraction of their life.
 - **Open: e-com BUs.** NIKE_ECOM and SSS_ECOM sell stock that sits with other BUs, so their own reading is near 100%.
   Option: read Nike stores and Nike e-com as one BU.
 - **Open: outlet attribution.** Every unit of a Nike article that entered the outlet's stores is charged to the Nike
