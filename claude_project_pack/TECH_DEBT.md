@@ -434,10 +434,14 @@ share is biased low. Structural finding (thin country DCs, UAE=85% of DC stock) 
 
 The margin test (rulebook A-21) is live in the scorecard. Open points, in the order they matter:
 
-- **Price response.** `md_max_discount` is the deepest discount at which a marked-down sale still beats the outlet. It is
-  a floor, not a recommendation: the right discount depends on how many extra units a price cut sells and on the margin
-  given away on units that would have sold anyway. Needs the promotion history business shared on 16 Dec (not yet in the
-  project folder) and price history. This is the markdown recommender (later phase).
+- **Price response: measured 18 Dec (rulebook A-23), not yet used.** `plc_price_response` holds the lift per division,
+  country and markdown depth. Next: use it to recommend a depth, the smallest markdown that pays against the outlet, and
+  say so plainly when no markdown can close the gap. Open on the measurement itself: it is a 4-week effect; Kuwait,
+  Bahrain, Oman and Egypt have no reliable markdown % in the source; and it depends on `retail_markdown_table`, which
+  another team's daily job builds in a `dev_test` schema with no agreed owner or service level.
+- **Business markdown rules.** The pricing team's matrix (planned markdown by age and sell-through), its guardrails
+  (maximum markdown on original price, minimum gross profit, ministry limits) and price points sit in the
+  `price_automation` catalog, which we cannot read. Needed before a recommended price can be one business may set.
 - **Outlet capacity.** The outlet is assumed to take any volume at its average price. In fact more stock there means
   deeper discounts. Until measured, read `margin_at_stake_aed` as a lower bound.
 - **Movement cost.** One flat cost (`run_config.MOVEMENT_COST_PER_UNIT`, AED 5) for every route, so 18 of 13,305 actions

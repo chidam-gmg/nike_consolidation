@@ -16,6 +16,7 @@ GRN  = "prod_mena.gold.sports_store_and_warehouse_grn_dates"
 SALE = "sap_gmg_datalake.silver.fct_sap_sales_detail_v"
 AGG  = "project_mang_analytics.dev_test.article_aggregated_data"               # sell-through pipeline base: article x date x site x BU x region (read only)
 SPLIT = "project_mang_analytics.dev_test.WareHouse_SOH_Split_All_BU_Region"    # monthly split of shared warehouse stock by BU (read only)
+MDT  = "project_mang_analytics.dev_test.retail_markdown_table"                 # every retail sale with its markdown % (pricing team's daily job, read only)
 WH_BU, OUTLET_BU, OUTLET_FEEDER_BU = "COMMON_WH", "FOL_RTL", "NIKE_RTL"        # outlet receipts are charged to the Nike stores BU for now
 SCORE_BU = "NIKE_RTL"                    # the BU the scorecard judges (Nike stores); other BUs are in plc_life_sell_through
 CURVE_MIN_UNITS, CURVE_MIN_ARTICLES = 30, 100   # reference curve: articles with fewer units are left out; a division needs this many articles
@@ -29,6 +30,12 @@ MARKDOWN_FROM_WEEK = 4   # a markdown can be flagged from here
 MOVE_LEAD, MOVE_MIN_SELL = 1, 2       # a moved unit needs a week to arrive and at least two weeks to sell: moves and DC pushes close with under 3 weeks left
 EXPAND_LEAD, EXPAND_MIN_SELL = 2, 4   # a new store needs two weeks to be set up and four to sell: wider placement closes with under 6 weeks left
 OPEN_WEEKS = 8           # planning horizon for stock sent to a store; also used when the article is listed again next season (its life rolls on)
+# Price response (A-23): markdown steps measured on our own history
+PR_START = "2024-12-30"                 # a Monday; steps are measured from here
+PR_CURRENCIES = "'AED', 'SAR', 'QAR'"   # countries whose markdown % is reliable in the source (Egypt, Kuwait, Bahrain and Oman are not)
+PR_MD_CAP, PR_MIN_UNITS, PR_MIN_STEPS = 80, 8, 30   # a sale above this markdown is treated as a data error; units in the 4 weeks before; steps a cell needs
+PR_MIN_COVER = 8                        # weeks of store stock at the step for it to count in the summary
+PR_MAX_STALE_DAYS = 10                  # the markdown history may lag this many days; older than that, keep the last measurement
 DEFAULT_LIFE_WEEKS, DEFAULT_TARGET, DECAY = 13, 0.75, 0.85
 EXPAND_HAIRCUT = 0.5      # a store new to an article is assumed to sell it at half the pace of the stores that carry it (assumption)                    # business 16 Dec: missing life = 3 months, 75%
 
@@ -295,6 +302,89 @@ LEFT JOIN {STT} e ON e.Article_Code = c.generic_article AND e.Sell_Through_BU = 
 WHERE c.sold_life <> 0 OR c.on_hand_now > 0 OR c.outlet_in_life > 0""")
 
 
+def build_price_response():
+    """How much a markdown lifts sales (rulebook A-23), measured on our own history. Two tables.
+    plc_price_events: one row per markdown step: an article in a country whose average markdown rose by 10 points or more
+    after 4 stable weeks and stayed up. Its sales in the 4 weeks from the step are compared with the 4 weeks before, and
+    divided by the same ratio for articles of the division and country whose price did not move in those weeks (so the
+    season, promotions and the normal slowing of sales are taken out). lift = that ratio; elasticity = ln(lift) / ln(price ratio).
+    plc_price_response: the lift per division, country and depth of markdown, for steps taken with at least PR_MIN_COVER weeks
+    of store stock (the case of an article that is behind). With little stock sales fall after a markdown whatever the price.
+    Source: retail_markdown_table (every retail sale with its markdown against the original price; another team's daily
+    job, read only), full-price Nike stores only (tiers 1 and 2: the BU 'NIKE' there also holds the factory stores).
+    The source belongs to another team and lives in another workspace's job; only the table is shared. If it has gone
+    stale the two tables are left as they are, so the scorecard keeps the last good measurement."""
+    last = q(f"SELECT MAX(Sale_Date) FROM {MDT} WHERE Sale_Date <= DATE'{AS_OF}'")[1][0][0]
+    behind = q(f"SELECT datediff(DATE'{AS_OF}', DATE'{last}')")[1][0][0] if last else None
+    if behind is None or int(behind) > PR_MAX_STALE_DAYS:
+        print(f"price response NOT rebuilt: {MDT} ends {last}, more than {PR_MAX_STALE_DAYS} days before {AS_OF}")
+        return False
+    q(f"""CREATE OR REPLACE TABLE {S}.plc_price_events AS
+WITH {CTES},
+w AS (SELECT m.Article_Code generic_article, m.Local_Currency cur, CAST(FLOOR(datediff(m.Sale_Date, DATE'{PR_START}') / 7) AS INT) wk,
+             SUM(m.Net_Sold_Qty) units,
+             SUM(CASE WHEN m.final_md_perc BETWEEN 0 AND {PR_MD_CAP} AND m.Net_Sold_Qty > 0 THEN m.final_md_perc * m.Net_Sold_Qty END)
+               / NULLIF(SUM(CASE WHEN m.final_md_perc BETWEEN 0 AND {PR_MD_CAP} AND m.Net_Sold_Qty > 0 THEN m.Net_Sold_Qty END), 0) md
+      FROM {MDT} m JOIN tier t ON t.store_id = m.Site_Code AND t.tier IN (1, 2)
+      WHERE m.BU = 'NIKE' AND m.Channel = 'RTL' AND m.Local_Currency IN ({PR_CURRENCIES}) AND m.Sale_Date >= DATE'{PR_START}'
+        AND m.Sale_Date < date_sub(DATE'{AS_OF}', pmod(datediff(DATE'{AS_OF}', DATE'{PR_START}'), 7))      -- complete weeks only
+      GROUP BY 1, 2, 3 HAVING SUM(m.Net_Sold_Qty) > 0),
+fs AS (SELECT m.Article_Code generic_article, m.Local_Currency cur, MIN(m.Sale_Date) first_sale
+       FROM {MDT} m WHERE m.BU = 'NIKE' AND m.Channel = 'RTL' AND m.Net_Sold_Qty > 0 GROUP BY 1, 2),
+x AS (SELECT w.*, MAX(wk) OVER () last_wk,
+             SUM(units) OVER b units_b, COUNT(*) OVER b n_b, SUM(md * units) OVER b / NULLIF(SUM(CASE WHEN md IS NOT NULL THEN units END) OVER b, 0) md_b,
+             MAX(md) OVER b md_bmax, MIN(md) OVER b md_bmin,
+             SUM(units) OVER a units_a, SUM(md * units) OVER a / NULLIF(SUM(CASE WHEN md IS NOT NULL THEN units END) OVER a, 0) md_a,
+             MAX(md) OVER a md_amax, MIN(md) OVER a md_amin,
+             SUM(units) OVER pv units_p            -- the 4 weeks before the baseline, for the trend it was already on
+      FROM w WHERE md IS NOT NULL
+      WINDOW b AS (PARTITION BY generic_article, cur ORDER BY wk RANGE BETWEEN 4 PRECEDING AND 1 PRECEDING),
+             pv AS (PARTITION BY generic_article, cur ORDER BY wk RANGE BETWEEN 8 PRECEDING AND 5 PRECEDING),
+             a AS (PARTITION BY generic_article, cur ORDER BY wk RANGE BETWEEN CURRENT ROW AND 3 FOLLOWING)),
+y AS (SELECT x.*, CASE WHEN g.division = 'EQUIPMENT' THEN 'ACCESSORIES' ELSE g.division END division, g.business_category, g.ah2
+      FROM x JOIN gen g ON g.generic_article = x.generic_article
+      WHERE wk <= last_wk - 3 AND n_b >= 3 AND units_b >= {PR_MIN_UNITS} AND md_bmax - md_bmin <= 8),            -- a stable month before
+ctl AS (SELECT cur, division, wk, SUM(units_a) / SUM(units_b) ratio, COUNT(*) n,          -- price did not move: the control
+               SUM(CASE WHEN units_p > 0 THEN units_b END) / SUM(units_p) pre_ratio FROM y
+        WHERE ABS(md_a - md_b) <= 3 AND md_amax - md_amin <= 8 GROUP BY 1, 2, 3 HAVING COUNT(*) >= 20),
+stk AS (SELECT x.Article_Code generic_article, x.Sell_Through_Region region, x.Date d, SUM(GREATEST(x.Soh_Qty, 0)) stock      -- store stock on the day of the step
+        FROM {AGG} x WHERE x.Sell_Through_BU = '{SCORE_BU}' AND x.Sell_Through_Region IN ('UAE', 'KSA', 'QTR') AND x.Date >= '{PR_START}' AND x.Soh_Qty > 0
+          AND pmod(datediff(CAST(x.Date AS DATE), DATE'{PR_START}'), 7) = 0 GROUP BY 1, 2, 3)
+SELECT y.generic_article, y.cur, CASE y.cur WHEN 'AED' THEN 'AE' WHEN 'SAR' THEN 'SA' WHEN 'QAR' THEN 'QA' END country, y.division, y.business_category, y.ah2,
+       date_add(DATE'{PR_START}', y.wk * 7) step_week, CAST(datediff(date_add(DATE'{PR_START}', y.wk * 7), fs.first_sale) / 7 AS INT) weeks_since_first_sale,
+       ROUND(y.md_b, 1) md_before, ROUND(y.md_a, 1) md_after, ROUND(y.md_a - y.md_b, 1) md_step,
+       y.units_b units_before, y.units_a units_after, ROUND(c.ratio, 4) control_ratio, c.n control_articles,
+       ROUND(y.units_a / y.units_b / c.ratio, 4) lift,
+       CASE WHEN y.units_p > 0 AND c.pre_ratio > 0 THEN ROUND(y.units_b / y.units_p / c.pre_ratio, 4) END pre_trend,   -- below 1: it was already slowing faster than its peers
+       k.stock stock_at_step, CASE WHEN k.stock IS NOT NULL THEN ROUND(k.stock / (y.units_b / 4.0), 1) END cover_weeks,
+       ROUND((100 - y.md_a) / (100 - y.md_b), 4) price_ratio,
+       CASE WHEN y.units_a > 0 THEN ROUND(LN(y.units_a / y.units_b / c.ratio) / LN((100 - y.md_a) / (100 - y.md_b)), 3) END elasticity,
+       DATE'{AS_OF}' as_of_date
+FROM y JOIN ctl c ON c.cur = y.cur AND c.division = y.division AND c.wk = y.wk
+LEFT JOIN fs ON fs.generic_article = y.generic_article AND fs.cur = y.cur
+LEFT JOIN stk k ON k.generic_article = y.generic_article AND k.region = CASE y.cur WHEN 'AED' THEN 'UAE' WHEN 'SAR' THEN 'KSA' ELSE 'QTR' END
+                AND k.d = CAST(date_add(DATE'{PR_START}', y.wk * 7) AS STRING)
+WHERE y.md >= y.md_b + 10 AND y.md_amin >= y.md_b + 7 AND y.md_a < 100 AND y.md_b < 100""")
+    q(f"""CREATE OR REPLACE TABLE {S}.plc_price_response AS
+WITH e AS (SELECT *, CASE WHEN md_step < 20 THEN '10-20' WHEN md_step < 30 THEN '20-30' WHEN md_step < 40 THEN '30-40' ELSE '40+' END depth,
+                  COALESCE(cover_weeks >= {PR_MIN_COVER}, FALSE) stocked       -- enough stock for the markdown to show: with little cover sales fall whatever the price
+           FROM {S}.plc_price_events),
+k AS (SELECT country, division, depth FROM e GROUP BY 1, 2, 3
+      UNION ALL SELECT country, division, 'Any' FROM e GROUP BY 1, 2
+      UNION ALL SELECT 'ALL', division, depth FROM e GROUP BY 2, 3
+      UNION ALL SELECT 'ALL', division, 'Any' FROM e GROUP BY 2)
+SELECT k.country, k.division, k.depth, SUM(CASE WHEN e.stocked THEN 1 ELSE 0 END) steps, ROUND(AVG(CASE WHEN e.stocked THEN e.md_step END), 1) avg_step,
+       -- the lift when the article had at least PR_MIN_COVER weeks of stock: all such steps together, weighted by volume
+       ROUND(SUM(CASE WHEN e.stocked THEN e.units_after END) / SUM(CASE WHEN e.stocked THEN e.units_before * e.control_ratio END), 3) lift,
+       ROUND(percentile(CASE WHEN e.stocked THEN e.lift END, 0.25), 3) lift_p25, ROUND(percentile(CASE WHEN e.stocked THEN e.lift END, 0.5), 3) lift_median,
+       ROUND(percentile(CASE WHEN e.stocked THEN e.lift END, 0.75), 3) lift_p75,
+       ROUND(LN(SUM(CASE WHEN e.stocked THEN e.units_after END) / SUM(CASE WHEN e.stocked THEN e.units_before * e.control_ratio END))
+             / LN(SUM(CASE WHEN e.stocked THEN e.units_before * e.price_ratio END) / SUM(CASE WHEN e.stocked THEN e.units_before END)), 3) elasticity,
+       COUNT(*) steps_any_cover, ROUND(SUM(e.units_after) / SUM(e.units_before * e.control_ratio), 3) lift_any_cover, DATE'{AS_OF}' as_of_date
+FROM k JOIN e ON e.division = k.division AND (k.country = 'ALL' OR e.country = k.country) AND (k.depth = 'Any' OR e.depth = k.depth)
+GROUP BY 1, 2, 3 HAVING SUM(CASE WHEN e.stocked THEN 1 ELSE 0 END) >= {PR_MIN_STEPS}""")
+
+
 def build_weekly():
     """Weekly sales of each article's current life, for the sell curve on the Sell-through page: units the scored BU sold
     in each week since the launch date, per article x country. Same source and BU as the life sell-through (A-19)."""
@@ -467,4 +557,8 @@ FROM dp""")
 
 # COMMAND ----------
 build_life_st(); build_curve(); build_outlet(); build_country(); build_store(); build_decision(); build_weekly()   # life, curve and outlet value first: the later builds read them
+try:
+    build_price_response()      # price response from the markdown history (another team's daily table; results kept in our own schema)
+except Exception as e:          # never let that source stop the scorecard
+    print('price response not rebuilt:', str(e)[:300])
 print('plc tables built, as of', AS_OF)
