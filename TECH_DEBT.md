@@ -388,3 +388,38 @@ share is biased low. Structural finding (thin country DCs, UAE=85% of DC stock) 
   recommender exists (Release 3).
 - **Accessories capacity.** 55 of 70 stores show accessories above 130%; the capacity file likely counts accessories
   differently. Rules kept on as instructed; confirm the file's accessories definition.
+
+## TD-17 · Launch date from the SAP article master — PIPELINE WORK PENDING (2026-12-17)
+
+- **Today (stop-gap).** Launch date = later of the current season's Retail Intro Date and the first receipt at any
+  store; a carry-over gets a new life each season it is listed in (rulebook A-18). The intro dates come from seven Nike
+  TRASIX season workbooks (SP26 – FA27) that business shared on 17 Dec, loaded by hand with
+  `pipeline/dev/load_launch_dates.py` into `cfg_article_launch_trasix` (one row per article and season).
+- **What the article master needs to hold.** The intro date per season the article is ranged in, not one date per
+  article, or carry-overs lose their per-season life.
+- **Pending.** Business has been asked to keep the launch date in the SAP article master. When it is there:
+  read it from the product master table in `01b_business_inputs` in place of `cfg_article_launch_trasix`, then retire
+  the loader and the table.
+- **Until then.** A new season file, or a changed intro date, needs the loader rerun (`--apply`). Articles not in the
+  files (seasons before SP26, 7% of 2026 seasonal stock) fall back to the first store receipt, and store receipt
+  history starts on 29 Feb 2024.
+- **To confirm with business.** Article number format differs between TRASIX and SAP (SAP adds a 2-letter brand
+  prefix; team and licensed articles carry suffixes) — the article master field removes the need to match on it.
+
+## TD-18 · Sell-through per season for carry-over articles — GAP (2026-12-17)
+
+- **The gap.** A carry-over now gets a new life each season (A-18), but the sell-through we read for it is not per
+  season. The sell-through tables (`bu_region_level_sell_through_v1`, `Store_level_Sell_Through_v1`) appear to run
+  from the article's original season: Everyday crew 3-pack NKDX5089-100 (Spring 2025, now SPCF 2026) reads 17% =
+  1,294 sold of 7,541 delivered over its whole history, with opening stock 0. So a carry-over starts each new life
+  with earlier seasons' sales and deliveries already in its sell-through.
+- **What a season's life needs.** Units sold since the launch date ÷ (stock on hand at the launch date + units
+  received since). Old stock carried into the season is opening stock and counts towards the 65% target.
+- **Who builds it — open.** Standing rule: sell-through is read from the sell-through pipeline, not recalculated here.
+  Preferred: that pipeline adds a per-season reading (window starting at the launch date, with opening stock). Fallback:
+  calculate it here for carry-overs only.
+- **Until then.** The scorecard judges carry-overs on the whole-history reading; `is_carry_over` in
+  `plc_article_country` marks them. Size on 17 Dec: 10,447 carry-over style-colours, 393K store units (non-core);
+  6,435 of them had stock in stores before their current season's intro date.
+- **Related.** The app's "Past its life, still full price" figure still counts stock held for a next season
+  (15K units on 17 Dec); take it out when the page is next touched.

@@ -98,11 +98,12 @@ fdiv AS (SELECT f.store_id, UPPER(TRIM(CASE WHEN UPPER(TRIM(p.`/BIC/ZRWGH2_T`)) 
 agep AS (SELECT store_id, division, SUM(units_left) AS q FROM age WHERE age_trigger IS NOT NULL GROUP BY 1, 2),
 excess AS (
   SELECT u.store_id, u.division,
-         u.units_held + COALESCE(fd.q, 0) - COALESCE(ap.q, 0) - u.capacity_units * {CAP_TARGET} / 100 AS excess_units
+         u.units_held + COALESCE(fd.q, 0) - COALESCE(ap.q, 0)
+           - u.capacity_units * COALESCE(u.stop_override_pct, {CAP_TARGET}) / 100 AS excess_units   -- a store with its own stop (01b) is pulled back to that
   FROM {FQ}.store_capacity_util u
   LEFT JOIN fdiv fd ON fd.store_id = u.store_id AND fd.division = u.division
   LEFT JOIN agep ap ON ap.store_id = u.store_id AND ap.division = u.division
-  WHERE u.capacity_units > 0 AND u.capacity_band <> 'EXEMPT'),   -- stores exempt from the capacity limit (01b)
+  WHERE u.capacity_units > 0),
 cap_sty AS (   -- non-core styles not already pulled by age, worst sell-through first; a selling style keeps KEEP units
   SELECT a.store_id, a.division, a.generic_article, MIN(COALESCE(a.st_store, 0)) AS st, MAX(a.age_months) AS age,
          MAX(a.st_class) AS st_class, SUM(a.units_left) AS units,
@@ -138,9 +139,10 @@ SELECT l.*, ROUND(l.apo_qty * l.unit_cost_aed, 2) AS value_at_cost_aed,
        CASE l.apo_trigger WHEN 'AGE_18M' THEN '{"No receipt in this store for more than" if LAST_GRN else "Older than"} {EXIT_AGE} months: out of all stores to DC'
             WHEN 'AGE_TIER' THEN CONCAT('{"Last received longer ago than the" if LAST_GRN else "Older than"} Tier ', l.tier, ' limit (', CASE l.tier WHEN 1 THEN {T1_AGE} ELSE {T2_AGE} END,
                                         ' months): to DC for NFS')
-            ELSE 'Store division above {int(CAP_TARGET)}% of capacity: lowest sell-through pulled first' END AS apo_reason,
+            ELSE CONCAT('Store division above ', CAST(COALESCE(o.pct, {CAP_TARGET}) AS INT), '% of capacity: lowest sell-through pulled first') END AS apo_reason,
        t.approver, DATE'{AS_OF}' AS as_of_date
 FROM lines l LEFT JOIN {FQ}.cfg_store_tier t ON t.store_code = l.store_id
+LEFT JOIN (SELECT store_id, MAX(stop_override_pct) AS pct FROM {FQ}.store_capacity_util GROUP BY 1) o ON o.store_id = l.store_id
 WHERE l.apo_qty >= 1 AND {'TRUE' if RULES_ON else 'FALSE'}
 """)
 

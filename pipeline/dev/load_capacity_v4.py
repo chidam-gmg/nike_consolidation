@@ -17,7 +17,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 FILE = "NIKE FALL27 Capacity File_v4.xlsx"
 PATH = os.path.join(ROOT, "business_inputs_11_dec", FILE)
 # Beacon 1172 and Jordan Dubai Mall 1122 were held on 17 Dec and released the same day (Chida): nothing is held now.
-# Beacon is exempt from the limit instead (cfg_business_rules CAPACITY_EXEMPT_STORES).
+# Beacon stops at 150% instead of 130% (cfg_business_rules CAPACITY_STOP_PCT_BY_STORE, business 16 Dec).
 HOLD = set()
 BAK = f"{FQ}.cfg_store_capacity_bak_20261217"
 

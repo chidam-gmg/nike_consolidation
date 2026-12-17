@@ -61,6 +61,7 @@ b AS (SELECT u.country, u.generic_article, st.product_title, g.division, st.gend
         CASE p.plc_code WHEN '0001' THEN 13 WHEN '0002' THEN 26 WHEN '0004' THEN 39 WHEN '0005' THEN 52 WHEN '0006' THEN 78 WHEN '0003' THEN NULL ELSE {DEFAULT_LIFE_WEEKS} END life_weeks,
         CASE WHEN p.plc_code = '0003' THEN 1 ELSE 0 END long_life,
         COALESCE(p.target, {DEFAULT_TARGET}) target, COALESCE(gr.launch_fp, gr.launch_any) first_receipt,
+        aa.retail_intro_date, aa.first_grn_store, aa.launch_article, aa.launch_season, aa.next_season_intro, COALESCE(aa.is_carry_over, FALSE) is_carry_over,
         CASE WHEN COALESCE(st.season, aa.season) LIKE 'CORE%' OR aa.is_core THEN 1 ELSE 0 END is_core,
         COALESCE(CASE WHEN st.season RLIKE '^(SP|SU|FA|HO)[A-Z]{{2}}-[0-9]{{4}}$' THEN make_date(CAST(RIGHT(st.season, 4) AS INT), CASE LEFT(st.season, 2) WHEN 'SP' THEN 1 WHEN 'SU' THEN 4 WHEN 'FA' THEN 7 ELSE 10 END, 1) END, aa.season_start) season_start,
         st.sold sold_country_table, st.delivered delivered_country_table, st.ordered, st.st_received, st.net_sales_aed, st.margin_aed, st.st_as_of,
@@ -71,15 +72,20 @@ b AS (SELECT u.country, u.generic_article, st.product_title, g.division, st.gend
         COALESCE(k.store_stock, 0) store_stock, COALESCE(k.fol_stock, 0) fol_stock, COALESCE(k.stores_with_stock, 0) stores_with_stock, k.unit_cost_aed,
         COALESCE(d.dc_stock, 0) dc_stock, COALESCE(d.dc_stock_own, 0) dc_stock_own, COALESCE(d.dc_stock_hub, 0) dc_stock_hub, COALESCE(r.sold_4wk, 0) sold_4wk, COALESCE(r.sold_13wk, 0) sold_13wk, COALESCE(r.wu, 0) wu
       FROM uni u LEFT JOIN st ON st.country = u.country AND st.generic_article = u.generic_article
-      LEFT JOIN (SELECT generic_article, MAX(season_start) season_start, MAX(CONCAT(season_tag, '-', season_year)) season, MAX(is_core) is_core FROM {S}.article_age GROUP BY 1) aa ON aa.generic_article = u.generic_article
+      LEFT JOIN (SELECT generic_article, MAX(season_start) season_start, MAX(CONCAT(season_tag, '-', season_year)) season, MAX(is_core) is_core,
+                        MAX(retail_intro_date) retail_intro_date, MAX(first_grn_store) first_grn_store, MAX(launch_date) launch_article,
+                        MAX(launch_season) launch_season, MAX(retail_intro_next) next_season_intro, MAX(is_carry_over) is_carry_over FROM {S}.article_age GROUP BY 1) aa ON aa.generic_article = u.generic_article
       LEFT JOIN plc p ON p.generic_article = u.generic_article LEFT JOIN gen g ON g.generic_article = u.generic_article
       LEFT JOIN grn gr ON gr.country = u.country AND gr.generic_article = u.generic_article
       LEFT JOIN stk k ON k.country = u.country AND k.generic_article = u.generic_article
       LEFT JOIN dc d ON d.country = u.country AND d.generic_article = u.generic_article
       LEFT JOIN sst ss ON ss.country = u.country AND ss.generic_article = u.generic_article
       LEFT JOIN rate r ON r.country = u.country AND r.generic_article = u.generic_article),
-b2 AS (SELECT *, CASE WHEN first_receipt IS NOT NULL THEN GREATEST(first_receipt, COALESCE(season_start, first_receipt)) END launch_date FROM b),
-c AS (SELECT *, datediff(DATE'{AS_OF}', launch_date) / 7.0 weeks_live,
+-- Launch date (business 17 Dec): the article's own, = later of the current season's Retail Intro Date (TRASIX; a carry-over gets a new
+-- life each season it is listed in) and first receipt at any store (01b article_age),
+-- once the country has received it. No article launch date -> the earlier rule (country's first receipt, not before season start).
+b2 AS (SELECT *, CASE WHEN first_receipt IS NOT NULL THEN COALESCE(launch_article, GREATEST(first_receipt, COALESCE(season_start, first_receipt))) END launch_date FROM b),
+c AS (SELECT *, CASE WHEN launch_date IS NOT NULL THEN GREATEST(datediff(DATE'{AS_OF}', launch_date) / 7.0, 0) END weeks_live,   -- 0 while the intro date is still ahead
         GREATEST(wu, 0) / ((1 - POW({DECAY}, LEAST(13, GREATEST(1, CEIL(COALESCE(datediff(DATE'{AS_OF}', launch_date) / 7.0, 13)))))) / (1 - {DECAY})) rate_wk FROM b2),
 d2 AS (SELECT *, GREATEST(life_weeks - weeks_live, 0) weeks_left, target * LEAST(weeks_live / life_weeks, 1) target_to_date,
         store_stock + dc_stock available FROM c),
@@ -166,6 +172,7 @@ SELECT *,
   CASE WHEN status = 'Core or long life' THEN 'Replenish as a core line'
        WHEN status = 'Not launched' THEN CASE WHEN dc_stock > 0 THEN 'Allocate to stores' ELSE 'Nothing to steer' END
        WHEN status = 'No reading' THEN 'No sell-through reading'
+       WHEN stage = 'Life over' AND next_season_intro IS NOT NULL THEN 'Hold: carries over to the next season'   -- listed again: rolls into a new life, not to factory stores
        WHEN stage = 'Life over' THEN CASE WHEN store_stock > 0 THEN 'Send remaining to factory stores' WHEN dc_stock > 0 THEN 'Send DC stock to factory stores' ELSE 'Life over, nothing left in full-price stores' END
        WHEN stage = 'Launch' THEN CASE WHEN from_dc_units > 0 THEN 'Keep replenishing from the DC' ELSE 'Hold: first 3 weeks' END
        WHEN status IN ('Target met', 'On pace') THEN CASE WHEN from_dc_units > 0 THEN 'Keep replenishing from the DC' WHEN from_store_units > 0 THEN 'Top up selling stores from slow stores' ELSE 'On track, no action' END

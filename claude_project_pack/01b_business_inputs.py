@@ -7,7 +7,7 @@
 # MAGIC | Table | Grain | Rule |
 # MAGIC |---|---|---|
 # MAGIC | `style_sell_through` | style (generic article) × store | R-19 slow / zero sellers, R-23 life-cycle target |
-# MAGIC | `article_age` | article (size) | R-22 age ladder, R-23 PLC |
+# MAGIC | `article_age` | article (size) | R-22 age ladder, R-23 PLC, launch date (A-18) |
 # MAGIC | `store_capacity_util` | store × division | R-18 capacity band |
 # MAGIC
 # MAGIC Sources: the weekly sell-through email's own output (`Store_level_Sell_Through_v1`, rebuilt Mondays by job
@@ -24,8 +24,12 @@ SLOW_WEEKS = int(br["SLOW_SELLER_WEEKS"]); SLOW_ST = float(br["SLOW_SELLER_ST_PC
 SOFT = float(br["CAPACITY_SOFT_PCT"]); HARD = float(br["CAPACITY_HARD_PCT"])
 ATP_AS_OF = cfg.get("ATP_AS_OF") or AS_OF   # stock snapshot the run used (01), for the SAP pull-out flag below
 CAP_NET_APO = (br.get("CAPACITY_NET_OF_SAP_APO", "Y").strip().upper() == "Y")
-# Stores left out of the capacity limit (R-18, 17 Dec: Beacon). Still measured; band EXEMPT -> no block (03), no capacity pull-out (09).
-CAP_EXEMPT = ", ".join("'" + x.strip() + "'" for x in br.get("CAPACITY_EXEMPT_STORES", "").split(",") if x.strip()) or "''"
+EARLY_DAYS = int(br.get("LAUNCH_EARLY_RECEIPT_DAYS", "60"))   # stock landing this many days before a first intro date still waits for it (A-18)
+# Stores with their own stop (R-18, business 16 Dec: Beacon 150%, other doors 130%). 'store:pct, store:pct'. Such a store has
+# one line only: nothing is restricted below its stop, it receives nothing above it, and 09 pulls it back to that stop.
+STOP_BY_STORE = {k.strip(): float(v) for k, v in (x.split(":") for x in br.get("CAPACITY_STOP_PCT_BY_STORE", "").split(",") if x.strip())}
+STOP_OVR = ("CASE t.store_code " + " ".join(f"WHEN '{k}' THEN {v}" for k, v in sorted(STOP_BY_STORE.items())) + " END"
+            if STOP_BY_STORE else "CAST(NULL AS DOUBLE)")
 CORE_TAGS = ", ".join("'" + t.strip().upper() + "'" for t in br["CORE_SEASON_TAGS"].split(",") if t.strip())
 ST_TABLE = "project_mang_analytics.dev_test.Store_level_Sell_Through_v1"
 PLC_TABLE = "project_mang_analytics.dev_test.article_sell_through_target"
@@ -115,6 +119,7 @@ display(spark.sql(f"""SELECT st_class, COUNT(*) styles_x_stores, SUM(units_held)
 # COMMAND ----------
 # Article age (A-14) and PLC (A-16). Age = months since the EARLIER of season start (current SAP tag + year) and the
 # style's first sale anywhere in GMG. Core = season tag in CORE_SEASON_TAGS (exempt from the age ladder, R-22).
+# `launch_date` / `age_months_launch` (17 Dec) are carried next to it; 09 and 09b still read the AGE_BASIS columns.
 spark.sql(f"""
 CREATE OR REPLACE TABLE {FQ}.article_age AS
 WITH arts AS (SELECT DISTINCT article_code FROM {FQ}.effective_stock
@@ -142,8 +147,49 @@ c AS (
          CASE WHEN start_month IS NOT NULL AND season_year RLIKE '^[0-9]{{4}}$'
               THEN make_date(CAST(season_year AS INT), start_month, 1) END AS season_start
   FROM b
-)
+),
+-- Launch date (business 17 Dec, A-18). Per style-colour, a NEW LIFE FOR EACH SEASON it is listed in:
+--   season intro = the latest Retail Intro Date that has passed (TRASIX season files, cfg_article_launch_trasix, one row per
+--                  article and season; keyed on the style-colour without its 2-letter brand prefix)
+--   launch date  = the LATER of that season intro and the style-colour's first receipt at any store of the run (DCs do
+--                  not count). Old stock already in stores -> the life starts on the intro date.
+--   not in the files, or listed only for a future season while the stock is long in stores -> first store receipt.
+--   listed only for a future season and received at most {EARLY_DAYS} days before it (or not yet) -> waits for that intro date.
+-- Stop-gap until the SAP article master holds the launch date (TECH_DEBT TD-17).
+allsz AS (SELECT MATERIAL AS article_code, MAX(COALESCE(NULLIF(TRIM(RT_CONFMAT), ''), MATERIAL)) AS generic_article
+          FROM {PM} GROUP BY MATERIAL),
+sgrn AS (SELECT z.generic_article, MIN(to_date(g.First_GRN_Date)) AS first_grn_store
+         FROM prod_mena.gold.sports_store_and_warehouse_grn_dates g JOIN allsz z ON z.article_code = g.Material
+         WHERE CAST(g.Location AS STRING) IN (SELECT store_code FROM {FQ}.cfg_store_tier)
+           AND z.generic_article IN (SELECT generic_article FROM pm)
+         GROUP BY z.generic_article),
+tx AS (SELECT article_number, MIN(retail_intro_date) AS intro_first, COUNT(DISTINCT season) AS seasons_listed,
+              MAX(CASE WHEN retail_intro_date <= DATE'{AS_OF}' THEN retail_intro_date END) AS intro_cur,
+              MAX_BY(season, CASE WHEN retail_intro_date <= DATE'{AS_OF}' THEN retail_intro_date END) AS season_cur,
+              MIN(CASE WHEN retail_intro_date > DATE'{AS_OF}' THEN retail_intro_date END) AS intro_next
+       FROM {FQ}.cfg_article_launch_trasix GROUP BY article_number),
+l0 AS (SELECT c.*, sg.first_grn_store, tx.intro_first AS retail_intro_first, tx.intro_next AS retail_intro_next,
+              COALESCE(tx.seasons_listed, 0) AS seasons_listed,
+              CASE WHEN tx.intro_cur IS NOT NULL THEN tx.intro_cur
+                   WHEN tx.intro_next IS NOT NULL AND (sg.first_grn_store IS NULL OR sg.first_grn_store >= date_sub(tx.intro_next, {EARLY_DAYS}))
+                   THEN tx.intro_next END AS retail_intro_date,       -- intro date of the life the article is in (or waiting for)
+              CASE WHEN tx.intro_cur IS NOT NULL THEN tx.season_cur END AS launch_season,
+              CASE WHEN c.orig_season LIKE 'SP%' THEN 1 WHEN c.orig_season LIKE 'SU%' THEN 4 WHEN c.orig_season LIKE 'FA%' THEN 7
+                   WHEN c.orig_season LIKE 'HO%' THEN 10 END AS orig_month
+       FROM c LEFT JOIN tx ON tx.article_number = substr(c.generic_article, 3)
+       LEFT JOIN sgrn sg ON sg.generic_article = c.generic_article),
+l AS (SELECT l0.* EXCEPT (orig_month),
+             GREATEST(COALESCE(retail_intro_date, first_grn_store), COALESCE(first_grn_store, retail_intro_date)) AS launch_date,
+             -- carried over: a carry-forward tag, listed in more than one season, or the SAP season is later than the original one
+             (season_tag LIKE '%CF' OR seasons_listed > 1
+              OR (season_start IS NOT NULL AND orig_month IS NOT NULL AND orig_year RLIKE '^[0-9]{{4}}$'
+                  AND make_date(CAST(orig_year AS INT), orig_month, 1) < season_start)) AS is_carry_over
+      FROM l0)
 SELECT c.*,
+       CASE WHEN retail_intro_date IS NULL AND first_grn_store IS NULL THEN NULL
+            WHEN first_grn_store IS NULL THEN 'RETAIL_INTRO_ONLY' WHEN retail_intro_date IS NULL THEN 'STORE_GRN_ONLY'
+            WHEN retail_intro_date >= first_grn_store THEN 'RETAIL_INTRO' ELSE 'STORE_GRN' END AS launch_source,
+       GREATEST(FLOOR(months_between(DATE'{AS_OF}', launch_date)), 0) AS age_months_launch,
        LEAST(COALESCE(season_start, first_sale_gmg), COALESCE(first_sale_gmg, season_start)) AS age_from,
        FLOOR(months_between(DATE'{AS_OF}', LEAST(COALESCE(season_start, first_sale_gmg), COALESCE(first_sale_gmg, season_start)))) AS age_months,
        CASE WHEN is_core THEN 'CORE (exempt)'
@@ -154,7 +200,7 @@ SELECT c.*,
             ELSE '18m+' END AS age_band,
        TRY_CAST(NULLIF(regexp_extract(COALESCE(plc_desc, ''), '([0-9]+) MONTHS', 1), '') AS INT) AS plc_months,
        DATE'{AS_OF}' AS as_of_date
-FROM c
+FROM l AS c
 """)
 display(spark.sql(f"""SELECT age_band, COUNT(*) articles FROM {FQ}.article_age GROUP BY 1 ORDER BY 1"""))
 
@@ -169,7 +215,7 @@ display(spark.sql(f"""SELECT age_band, COUNT(*) articles FROM {FQ}.article_age G
 #   APO marked   = ATP rows with `apo_recieving_site` <> '#', same snapshot (switch CAPACITY_NET_OF_SAP_APO, default Y)
 # `units_held` keeps its earlier meaning (ATP + in transit on ATP rows, gross) because 09 reads it.
 # EQUIPMENT counts as ACCESSORIES (the capacity file has three divisions). Band: OK <= 100%, 100-soft, soft-hard, above hard.
-# Stores in CAPACITY_EXEMPT_STORES get band EXEMPT whatever their utilisation: measured, never limited.
+# Stores in CAPACITY_STOP_PCT_BY_STORE use their own stop in place of both the soft and the hard % (`stop_override_pct`).
 APO_QTY = "COALESCE(a.apo_qty, 0)" if CAP_NET_APO else "0"
 NIKE_IT = (f"AND i.article_code IN (SELECT article_code FROM {FQ}.run_nike_articles)"
            if br.get("NIKE_BRANDS_ONLY", "N").strip().upper() == "Y" else "")
@@ -212,17 +258,17 @@ SELECT t.store_code AS store_id, t.store_name, t.country_iso AS country, t.tier,
        c.units AS capacity_units, c.options AS capacity_options,
        COALESCE(u.units_held, 0) AS units_held, COALESCE(u.styles_held, 0) AS styles_held,
        ROUND(100 * COALESCE(u.units_net, 0) / NULLIF(c.units, 0), 1) AS util_pct,
-       CASE WHEN t.store_code IN ({CAP_EXEMPT}) THEN 'EXEMPT'
-            WHEN c.units IS NULL OR c.units = 0 THEN 'NO_CAPACITY'
+       CASE WHEN c.units IS NULL OR c.units = 0 THEN 'NO_CAPACITY'
             WHEN COALESCE(u.units_net, 0) <= c.units THEN 'WITHIN'
-            WHEN COALESCE(u.units_net, 0) <= c.units * {SOFT} / 100 THEN 'OVER_100'
-            WHEN COALESCE(u.units_net, 0) <= c.units * {HARD} / 100 THEN 'OVER_SOFT'
+            WHEN COALESCE(u.units_net, 0) <= c.units * COALESCE({STOP_OVR}, {SOFT}) / 100 THEN 'OVER_100'
+            WHEN COALESCE(u.units_net, 0) <= c.units * COALESCE({STOP_OVR}, {HARD}) / 100 THEN 'OVER_SOFT'
             ELSE 'OVER_HARD' END AS capacity_band,
        DATE'{AS_OF}' AS as_of_date,
        COALESCE(u.atp_units, 0) AS atp_units, COALESCE(u.intransit_units, 0) AS intransit_units,
        COALESCE(u.sap_apo_units, 0) AS sap_apo_units, COALESCE(u.units_net, 0) AS units_net,
        COALESCE(u.options_net, 0) AS options_net,
-       ROUND(100 * COALESCE(u.options_net, 0) / NULLIF(c.options, 0), 1) AS util_options_pct
+       ROUND(100 * COALESCE(u.options_net, 0) / NULLIF(c.options, 0), 1) AS util_options_pct,
+       {STOP_OVR} AS stop_override_pct
 FROM {FQ}.cfg_store_tier t
 JOIN {FQ}.cfg_store_capacity c ON c.store_code = t.store_code
 LEFT JOIN u ON u.store_id = t.store_code AND u.division = c.division
