@@ -10,7 +10,7 @@
 # MAGIC Carries `country`, `store_name` (`/BIC/ZNAME1`), bu, grade, parent, size (`-`→0.5). Reads `run_config`.
 
 # COMMAND ----------
-CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALOG}.{SCHEMA}"
+CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation_dev"; FQ = f"{CATALOG}.{SCHEMA}"
 cfg = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.run_config").collect()}
 COUNTRY = cfg["COUNTRY"]; AS_OF = cfg["AS_OF_DATE"]; LOOKBACK = int(cfg["IN_TRANSIT_LOOKBACK_DAYS"])
 ATP_AS_OF = cfg["ATP_AS_OF"]   # inventory anchor = TODAY (D); demand stays AS_OF = D-1 (business 2026-09-29)

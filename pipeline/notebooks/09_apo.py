@@ -18,7 +18,7 @@
 # MAGIC No weekly volume cap for now (quantities shown as they are). DC lines for a style the store is pulling out are dropped.
 
 # COMMAND ----------
-CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALOG}.{SCHEMA}"
+CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation_dev"; FQ = f"{CATALOG}.{SCHEMA}"
 cfg = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.run_config").collect()}
 AS_OF = cfg["AS_OF_DATE"]; RUN_ID = cfg.get("RUN_ID", "")
 BR = ({r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_business_rules").collect()}

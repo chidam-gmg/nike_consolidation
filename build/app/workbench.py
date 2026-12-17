@@ -2608,7 +2608,7 @@ def _coverage_section(p, rid, ver):
 # ---------- LINE MANAGER · RULES ----------
 def _rules_page(p, rid):
     ver = _ver()
-    _h1("", "Read-only in this preview. Changes apply from the next run and are logged below.")
+    _h1("", "Read-only for now. Changes apply from the next run and are logged below.")
     scope = _scope(ver)
     _par((_fa_sum, tuple(w.country_codes(scope["countries"])), ver), (_rules, ver))
     t = st.tabs(["Opening pack", "Size rules", "DC transfer and IBT", "What needs a person", "Stores", "Change log"])

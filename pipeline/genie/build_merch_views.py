@@ -4,9 +4,10 @@ Three views (runs, store stock with a Move/Held/Keep status, DC replenishment wi
 'latest' questions resolve without SQL knowledge. Test runs (triggered_by claude-*) are excluded.
 Run:  python3 build_merch_views.py  (prints SQL; pass --apply to execute through the SQL helper given as argv[2])
 """
-import subprocess, sys
+import os, subprocess, sys
 
-FQ = "sports_analytics_test.nike_consolidation"
+# Live engine schema since 17 Dec 2026 (the former dev schema). The retired engine used nike_consolidation.
+FQ = "sports_analytics_test." + os.environ.get("NIKE_SCHEMA", "nike_consolidation_dev")
 SM = "prod_mena.gold.mena_sports_store_master_view"
 PM = "prod_mena.gold.mena_sports_product_master_view"
 RUN_FLAGS = [("m.run_date", "run_date", "Date the run used for sales (data through this date)"),
@@ -26,7 +27,7 @@ V.append(view("merch_runs",
   [("s.run_id", "run_id", "Engine run identifier"),
    ("from_utc_timestamp(s.run_ts, 'Asia/Dubai')", "run_time_gst", "When the run started (UAE time)"),
    ("s.as_of_date", "run_date", "Date the run used for sales (data through this date)"),
-   ("CASE WHEN s.triggered_by IN ('app', 'manual') OR s.triggered_by IS NULL THEN 'scheduled' ELSE s.triggered_by END", "run_by", "Who ran it (email) or scheduled for the daily 10:30 run"),
+   ("CASE WHEN s.triggered_by IN ('app', 'manual') OR s.triggered_by IS NULL THEN 'scheduled' WHEN s.triggered_by LIKE 'dev-%' THEN 'manual rerun' ELSE s.triggered_by END", "run_by", "Who ran it (email), scheduled for the daily 07:15 run, or manual rerun"),
    ("s.country_scope", "country_scope", "Countries in the run (ALL = every country on the store list)"),
    ("COALESCE(s.category_scope, 'ALL')", "category_scope", "Categories in the run (ALL = every category)"),
    ("s.country_scope = 'ALL' AND COALESCE(s.category_scope, 'ALL') = 'ALL'", "is_full_scope", "TRUE when the run covered all countries and categories"),
@@ -47,14 +48,21 @@ V.append(view("merch_runs",
   "WHERE COALESCE(s.triggered_by, '') NOT LIKE 'claude-%'"))
 
 # ---- merch_store_stock: every store x size line with a Status (Move / Held / Keep) — same partition as the app ----
-_RD = f"(SELECT run_id, line_type, line_key, decision FROM {FQ}.review_decisions)"
+# Review rule (business auto-approval rule, size only): a line needs a person when it takes the store above its tier's
+# maximum units per size. Decisions come from the app (wb_decisions, latest per line).
+_RD = (f"(SELECT run_id, movement_type, line_key, status, mgr_decision FROM {FQ}.wb_decisions "
+       "QUALIFY ROW_NUMBER() OVER (PARTITION BY run_id, movement_type, line_key ORDER BY decided_at DESC) = 1)")
+def _rev(needs):
+    return ("CASE WHEN rd.mgr_decision = 'SENT_BACK' THEN 'Pending' WHEN rd.status = 'APPROVED' THEN 'Approved' "
+            "WHEN rd.status = 'REJECTED' THEN 'Rejected' WHEN rd.status = 'CHANGED' THEN 'Quantity changed, with line manager' "
+            f"WHEN {needs} THEN 'Pending' ELSE 'Not required' END")
 STOCK_COLS = [
   ("run_id", "Engine run identifier"), ("run_date", "Date the run used for sales (data through this date)"),
   ("is_latest_full_run", "TRUE for the most recent run covering all countries and categories — use by default"),
   ("is_latest_run", "TRUE for the most recent run of any scope"),
   ("status", "Move = recommended store-to-store transfer; Held = would move but a rule held it; Keep = stays where it is"),
   ("country", "Country (ISO code, e.g. AE)"), ("category", "Business category (e.g. FOOTBALL, RUNNING MENS)"),
-  ("division", "FOOTWEAR / APPAREL / ACCESSORIES"), ("gender", "MENS / WOMENS / UNISEX / KIDS"),
+  ("division", "FOOTWEAR / APPAREL / ACCESSORIES / EQUIPMENT"), ("gender", "MENS / WOMENS / UNISEX / KIDS"),
   ("season", "Article season, e.g. HOLI 2026 or CORE"), ("style_code", "Style (generic article) code"),
   ("style_name", "Style name without size"), ("article", "Size-level article code"), ("size", "Size"),
   ("store", "Store holding the stock (the giving store for Move and Held)"), ("store_name", "Store name"),
@@ -65,20 +73,20 @@ STOCK_COLS = [
   ("reason", "Move: why it moves. Held: the rule that held it. Keep: why it stays"),
   ("store_stock", "Units of this size at the store before any move"), ("store_cover_days", "Days of cover at the store before any move"),
   ("to_store_size_status_after", "Move only: Full size / Cut size / No size rule at the receiving store after the moves"),
-  ("review_status", "Move only: Approved / Rejected / Pending for lines that need a person, Not required for routine lines")]
+  ("review_status", "Move only: Approved / Rejected / Pending / Quantity changed for lines that take the receiving store above its tier maximum per size, Not required for routine lines")]
 def _stock_branch(sel, frm):
     return "SELECT " + ", ".join(f"{e} AS {n}" for (n, _), e in zip(STOCK_COLS, sel)) + " " + frm
 _cls = "CASE {c} WHEN 'DEAD' THEN 'Dead (no sales)' WHEN 'SLOW_MOVING' THEN 'Slow-moving' WHEN 'HEALTHY' THEN 'Healthy' WHEN 'NEW_TO_STORE' THEN 'New to store' ELSE {c} END"
-_needs_rev = f"(x.inventory_cost_aed >= 1000 OR x.recommended_qty >= 6)"
+_needs_rev = "COALESCE(x.auto_approve, 'Y') = 'N'"
 _mv = _stock_branch(
   ["x.run_id", "m.run_date", "m.is_latest_full_run", "m.is_latest_run", "'Move'", "x.country", "x.business_category", "x.division",
    "x.gender", "x.article_season", "x.parent_article", "x.generic_article_name", "x.article", "x.size",
    "x.donor_store", "x.donor_store_name", "x.receiver_store", "x.receiver_store_name", "CAST(x.recommended_qty AS DOUBLE)",
    "ROUND(x.inventory_cost_aed, 2)", _cls.format(c="x.reason"), "x.movement_note", "ROUND(x.donor_stock, 0)",
    "ROUND(x.donor_cover_days, 1)", "x.receiver_size_status_post_move",
-   f"CASE WHEN rd.decision IS NOT NULL THEN INITCAP(rd.decision) WHEN {_needs_rev} THEN 'Pending' ELSE 'Not required' END"],
+   _rev(_needs_rev)],
   f"FROM {FQ}.recommendations_history x JOIN {FQ}.merch_runs m ON m.run_id = x.run_id "
-  f"LEFT JOIN {_RD} rd ON rd.run_id = x.run_id AND rd.line_type = 'Store move' "
+  f"LEFT JOIN {_RD} rd ON rd.run_id = x.run_id AND rd.movement_type = 'IBT' "
   f"AND rd.line_key = CONCAT(x.donor_store, '|', x.receiver_store, '|', x.article)")
 _hd = _stock_branch(
   ["x.run_id", "m.run_date", "m.is_latest_full_run", "m.is_latest_run", "'Held'", "x.country", "x.business_category", "x.division",
@@ -116,11 +124,11 @@ DC_COLS = [
   ("store_stock_after", "Replenish: store stock after the line arrives"), ("daily_demand", "Replenish: units sold per day"),
   ("line_value_aed", "Replenish: retail value of the units sent (AED)"),
   ("annual_value_at_risk_aed", "Not filled: yearly sales value at risk (AED)"),
-  ("review_status", "Replenish only: Approved / Rejected / Pending for lines that need a person, Not required for routine lines")]
+  ("review_status", "Replenish only: Approved / Rejected / Pending / Quantity changed for lines that take the store above its tier maximum per size, Not required for routine lines")]
 def _dc_branch(sel, frm):
     return "SELECT " + ", ".join(f"{e} AS {n}" for (n, _), e in zip(DC_COLS, sel)) + " " + frm
 _SMJ = f"LEFT JOIN (SELECT PLANT, MAX(`/BIC/ZNAME1`) AS nm FROM {SM} GROUP BY PLANT) sm ON sm.PLANT = x.receiver_store"
-_dc_rev = "(x.decision IS NOT NULL OR x.recommended_qty >= 6 OR x.recommended_qty * x.unit_price_aed >= 1000)"
+_dc_rev = "(x.size_max IS NOT NULL AND COALESCE(x.store_atp, 0) + COALESCE(x.store_intransit, 0) + x.recommended_qty > x.size_max)"
 _rp = _dc_branch(
   ["x.run_id", "m.run_date", "m.is_latest_full_run", "m.is_latest_run", "'Replenish'", "x.country", "x.category", "x.division",
    "x.parent_article", "x.generic_article_name", "x.article", "x.size", "x.receiver_store", "TRIM(sm.nm)", "CAST(NULL AS STRING)",
@@ -129,9 +137,9 @@ _rp = _dc_branch(
    "WHEN 'REPLEN_FULL_SIZE' THEN 'Full-size top-up' WHEN 'REPLEN_CENSORED' THEN 'Lost sales signal' ELSE x.reason END",
    "ROUND(x.store_atp, 0)", "ROUND(x.store_intransit, 0)", "ROUND(x.store_atp_after, 0)", "ROUND(x.demand_rate_day, 3)",
    "ROUND(x.recommended_qty * x.unit_price_aed, 2)", "CAST(NULL AS DOUBLE)",
-   f"CASE WHEN rd.decision IS NOT NULL THEN INITCAP(rd.decision) WHEN {_dc_rev} THEN 'Pending' ELSE 'Not required' END"],
+   _rev(_dc_rev)],
   f"FROM {FQ}.replen_recommendations_history x JOIN {FQ}.merch_runs m ON m.run_id = x.run_id {_SMJ} "
-  f"LEFT JOIN {_RD} rd ON rd.run_id = x.run_id AND rd.line_type = 'DC line' "
+  f"LEFT JOIN {_RD} rd ON rd.run_id = x.run_id AND rd.movement_type = 'DC_TRANSFER' "
   f"AND rd.line_key = CONCAT(x.source, '|', x.receiver_store, '|', x.article)")
 _nf = _dc_branch(
   ["x.run_id", "m.run_date", "m.is_latest_full_run", "m.is_latest_run", "'Not filled'", "x.country", "CAST(NULL AS STRING)",
@@ -139,6 +147,7 @@ _nf = _dc_branch(
    "x.store_grade", "CAST(NULL AS STRING)", "ROUND(x.wh_atp, 0)", "CAST(x.store_need AS DOUBLE)",
    "CASE x.not_replenished_reason WHEN 'NO_DC_STOCK' THEN 'No DC stock' WHEN 'DC_SHORTFALL_OR_BLOCKED' THEN 'DC short or blocked' "
    "WHEN 'HELD_RECEIVER_STAYS_CUT' THEN 'Held: store would stay cut-size' WHEN 'MOVE_BACK_30D' THEN 'Blocked: moved out under 30 days ago' "
+   "WHEN 'STORE_GIVES_STYLE' THEN 'Blocked: store is sending this style to another store' "
    "ELSE x.not_replenished_reason END",
    "CAST(NULL AS DOUBLE)", "CAST(NULL AS DOUBLE)", "CAST(NULL AS DOUBLE)", "CAST(NULL AS DOUBLE)", "CAST(NULL AS DOUBLE)",
    "ROUND(x.value_at_risk_aed, 0)", "CAST(NULL AS STRING)"],

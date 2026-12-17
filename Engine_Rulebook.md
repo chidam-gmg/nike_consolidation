@@ -1,6 +1,7 @@
 # Nike Stock Movement Engine — Rulebook
 
-**Version:** dev engine 2026-12-06 (run `20261206T203655Z-227e14`) · business inputs of 8 Dec added 2026-12-11 · dev updated 2026-12-14 (approval flow, review rules, age basis, SAP file) · **Owner:** Chida (Data & AI)
+**Version:** engine of 2026-12-06 (run `20261206T203655Z-227e14`) · business inputs of 8 Dec added 2026-12-11 · updated 2026-12-14 (approval flow, review rules, age basis, SAP file) · **live engine since 2026-12-17** · **Owner:** Chida (Data & AI)
+**Live and retired (17 Dec):** this rulebook describes the live engine: daily run 07:15 GST, schema `nike_consolidation_dev`, app link `nike-consolidation-dev`. It was called "dev" until 17 Dec; the schema and link names did not change. The earlier 9-store engine (schema `nike_consolidation`, 10:30 run, called "prod" before) is retired: its job is paused and its app is stopped. In change-log entries before 17 Dec, "dev" means today's live engine and "prod" the retired one.
 **Scope:** Nike mono-brand stores (BU = NIKE) in UAE, KSA, KWT, BAH, QTR, OMN. **Egypt added 12 Dec (R-25): 6 stores, Egypt WH 8D01.** Two movement types: store-to-store
 (**IBT**) and DC-to-store (**DC transfer**), plus a **Return to DC** review list.
 
@@ -62,7 +63,7 @@ Every recommendation the engine makes follows from the rules below. Each rule ha
 
 ## 2. Parameters (current values)
 
-| ID | Parameter | Dev | Prod | Used by |
+| ID | Parameter | Live | Retired engine | Used by |
 |---|---|---|---|---|
 | P-01 | Sales window for ROS (IBT) | 14 days | 14 | A-04, L-02 |
 | P-02 | Target cover | 14 days | 14 | L-11, L-16, L-21 |
@@ -80,25 +81,25 @@ Every recommendation the engine makes follows from the rules below. Each rule ha
 | P-14 | DC replenishment sales channels | 10 (retail) | 10 | L-20 |
 | P-15 | IBT sales channels | 10 + 20 (retail + own e-com) | 10 + 20 | A-04 |
 | P-16 | Max qty per DC line | 24 | 24 | R-12 |
-| P-17 | Size fill: max missing key sizes | 2 | — (not in prod) | L-23 |
+| P-17 | Size fill: max missing key sizes | 2 | — (not in the retired engine) | L-23 |
 | P-18 | Category scope, DC replenishment | Footwear, Apparel, Accessories, Equipment | **Footwear, Apparel** | L-20 |
 | P-19 | Review: high value | **Off since 14 Dec** (`REVIEW_RULE = SIZE_MAX`). Was AED 1,000 at cost (IBT) / at price (DC) | AED 1,000 | L-30 |
 | P-20 | Review: large qty | **Off since 14 Dec.** Was 6 units | 6 units | L-30 |
-| P-21 | Return to DC: style ROS at or below | 0 (style not selling) | — (not in prod) | L-18 |
+| P-21 | Return to DC: style ROS at or below | 0 (style not selling) | — (not in the retired engine) | L-18 |
 | P-22 | Movement cost (display only) | AED 5 / unit | 5 | L-31 |
 | P-23 | Minimum DC line qty | 2 configured, **not applied** (see Known gaps) | same | — |
-| P-24 | Capacity band, per store × division | Above 120%: no new styles · above 130%: receives nothing and gives first | — (dev only) | R-18 |
+| P-24 | Capacity band, per store × division | Above 120%: no new styles · above 130%: receives nothing and gives first | — (not in the retired engine) | R-18 |
 | P-25 | Slow / zero seller window and threshold | 3 weeks since first GRN in store; ST < 3% | — (to build) | R-19 |
 | P-26 | DC sends when the DC holds more than | 50 units **per size** | — (to build) | R-20 |
-| P-27 | Size min / max | Tier 1: 2 / 5 · Tier 2: 1 / 3 · Tier 3 (NFS): 1 / 3 (assumed, A-17) | — (dev only) | R-21 |
-| P-28 | Age limits | Tier 1: 0–6 m · Tier 2: 0–9 m · NFS: 9–18 m · 18 m+ to DC | — (dev only) | R-22 |
+| P-27 | Size min / max | Tier 1: 2 / 5 · Tier 2: 1 / 3 · Tier 3 (NFS): 1 / 3 (assumed, A-17) | — (not in the retired engine) | R-21 |
+| P-28 | Age limits | Tier 1: 0–6 m · Tier 2: 0–9 m · NFS: 9–18 m · 18 m+ to DC | — (not in the retired engine) | R-22 |
 | P-29 | In-season sell-through target | 65% per style over its PLC | — (to build) | R-23 |
 | P-30 | Stock health target | Core 95% · in-season 90% | — (Release 2) | R-24 |
-| P-31 | APO capacity target (`APO_CAPACITY_TARGET_PCT`) | 120% of division unit capacity | — (dev only) | R-26 |
-| P-32 | Age basis (`AGE_BASIS`) | `LAST_GRN` since 14 Dec, for now (business to confirm). Default when not set: `SEASON_FIRST_SALE` | — (dev only) | A-14, R-22, R-26 |
-| P-33 | Auto-approval rule (`REVIEW_RULE`, app) | `SIZE_MAX`: review only above the tier size max (P-27). `ALL` brings back the earlier triggers | — (dev only) | L-30 |
-| P-34 | Allocator change tolerance | ±1 qty goes straight to ready-to-send (proposed) | — (dev only) | L-33 |
-| P-35 | SAP cut-off / line manager by | 13:30 / 13:00 GST (proposed) | — (dev only) | L-33 |
+| P-31 | APO capacity target (`APO_CAPACITY_TARGET_PCT`) | 120% of division unit capacity | — (not in the retired engine) | R-26 |
+| P-32 | Age basis (`AGE_BASIS`) | `LAST_GRN` since 14 Dec, for now (business to confirm). Default when not set: `SEASON_FIRST_SALE` | — (not in the retired engine) | A-14, R-22, R-26 |
+| P-33 | Auto-approval rule (`REVIEW_RULE`, app) | `SIZE_MAX`: review only above the tier size max (P-27). `ALL` brings back the earlier triggers | — (not in the retired engine) | L-30 |
+| P-34 | Allocator change tolerance | ±1 qty goes straight to ready-to-send (proposed) | — (not in the retired engine) | L-33 |
+| P-35 | SAP cut-off / line manager by | 13:30 / 13:00 GST (proposed) | — (not in the retired engine) | L-33 |
 
 ---
 
@@ -136,7 +137,7 @@ From the business comments file of 8 Dec (Gagan) and the tiering mandate. Not in
 | **R-19 · Slow and zero sellers** | A style (parent) × store with ST < 3% (or no sale) after 3 weeks since it first arrived is a slow / zero seller. If the style has traded 3+ weeks across the business, its overall ST decides where it goes: to the store with the highest ST for that style in the region. A store where the style sells well keeps 2–3 units | Agreed (1a) |
 | **R-20 · DC or region first** | Per size: if the DC serving the store holds more than P-26 (50) units, the DC sends. Otherwise stores in the same region (country) give first, then the DC. UAE hub stock is protected for outstation doors. *Replaces R-06* | **In dev 12 Dec** |
 | **R-21 · Size min / max and auto-approval** | Per size per store: Tier 1 min 2, max 5; Tier 2 min 1, max 3; NFS as Tier 2 (A-17). Lines that keep the store within min / max are auto-approved; a line that takes the store above its max goes to the **allocator** (confirmed 14 Dec; the approvers named in the tier file are the pillar allocators). Business calls this an assumption to test | **In dev 12 Dec**, to test |
-| **R-22 · Age ladder** | Non-core stock may sit only where its age allows (P-28): Tier 1 0–6 months, Tier 2 0–9 months, NFS 9–18 months; 18 months+ leaves all doors for the DC. Older stock moves down a tier. Core is exempt (CORE + YEAR, answered 12 Dec). How age is counted: A-14, open | **In dev via APO (R-26)**; not yet applied to what a store may receive |
+| **R-22 · Age ladder** | Non-core stock may sit only where its age allows (P-28): Tier 1 0–6 months, Tier 2 0–9 months, NFS 9–18 months; 18 months+ leaves all doors for the DC. Older stock moves down a tier. Core is exempt (CORE + YEAR, answered 12 Dec). How age is counted: A-14, open | **Applied through APO (R-26)**; not yet applied to what a store may receive |
 | **R-23 · Life cycle and sell-through target** | In-season styles are measured against 65% ST at style level over their PLC (A-16). What happens at PLC end below target is open (section 8) | Agreed; PLC-end action open (1b) |
 | **R-24 · Stock health** | Size availability targets: core 95%, in-season 90% | Agreed (2) |
 | **R-26 · Auto pull-out (APO) to DC** | A fourth movement type, after store-to-store moves: stock no other store will sell goes back to the **country's own DC** (`cfg_country_dc`). Order: (1) non-core older than 18 months, any tier; (2) Tier 1 older than 6 months / Tier 2 older than 9 months (to the DC, then NFS); (3) store × division still above **120%** of capacity: lowest sell-through styles first, a selling style keeps 2 units. Core = CORE + YEAR. Never pulled: under 3 weeks in store, a style the store receives this run. No DC line for a style being pulled. No weekly volume cap for now. **APO figures are review numbers only, not for action, until business signs off (14 Dec)** | In dev 12 Dec · review only |
@@ -162,7 +163,7 @@ From the business comments file of 8 Dec (Gagan) and the tiering mandate. Not in
 | **A-11 · History = recommendations** | Move-back (R-04) uses what the engine **recommended**, not what was executed | `recommendations_history` | A line that was never executed still blocks the move-back |
 | **A-12 · Product master** | Article → style, size, division, gender, category from the product master. Business category from the NIKE business converter | product master, `cfg_category_converter` | Unmapped articles show "NOT MAPPED" |
 | **A-13 · Value** | IBT value = units × unit cost (AED). DC value = units × net selling price per unit (AED) | ATP cost, sales | — |
-| **A-14 · Age** | **Dev since 14 Dec (`AGE_BASIS = LAST_GRN`, for now):** age = months since the store last received the style (any size). No receipt at the store on record → the last receipt at the DC serving the country. Neither → the earlier basis. **Earlier basis (`SEASON_FIRST_SALE`, the default when the switch is missing):** months since the earlier of season start and first sale anywhere in GMG (business mandate). Season start: Spring Jan, Summer Apr, Fall Jul, Holiday Oct | store / DC GRN, product master, sales | **Business to confirm the basis** (section 8, Q5). With last receipt, any top-up or transfer restarts the clock, so old stock that is topped up looks new. 574 store × styles (1.6K units) have no receipt on record and use the earlier basis; 3,031 use the DC's last receipt (run of 14 Dec) |
+| **A-14 · Age** | **Since 14 Dec (`AGE_BASIS = LAST_GRN`, for now):** age = months since the store last received the style (any size). No receipt at the store on record → the last receipt at the DC serving the country. Neither → the earlier basis. **Earlier basis (`SEASON_FIRST_SALE`, the default when the switch is missing):** months since the earlier of season start and first sale anywhere in GMG (business mandate). Season start: Spring Jan, Summer Apr, Fall Jul, Holiday Oct | store / DC GRN, product master, sales | **Business to confirm the basis** (section 8, Q5). With last receipt, any top-up or transfer restarts the clock, so old stock that is topped up looks new. 574 store × styles (1.6K units) have no receipt on record and use the earlier basis; 3,031 use the DC's last receipt (run of 14 Dec) |
 | **A-15 · Sell-through source** | ST is taken from the weekly sell-through email's own output, not recomputed: `project_mang_analytics.dev_test.Store_level_Sell_Through_v1` (article × store, rebuilt Mondays ~09:00 GST by job `0_Final_Mailer for Sell Through`). ST = net units sold ÷ (opening stock + units received). The table is already at style (generic article, e.g. NKIV5675-100) × store, the same "style" the engine uses. First arrival = earliest GRN of any size of the style in the store; if none, the first GRN at the DC serving the country; if none, the first day of the style's current season (SPRG 2025 → 1 Jan 2025, CORE / YEAR → 1 Jan) | sell-through email job (1DC project) | Weekly, so ST is up to the last Monday. Opening stock is the stock on 6 Mar 2024 (start of the data) |
 | **A-16 · PLC** | PLC per article from the article master (`PLC` / `PLC_Description` in the same table). Business: Nike 3 months, other brands 6 months | article master | Some Nike articles carry 6- or 12-month PLC codes: use the code or force 3 months? Open |
 | **A-17 · NFS min / max** | NFS stores use the Tier 2 min / max (1 / 3) until business sets their own | business, 11 Dec | Assumption |
@@ -259,7 +260,7 @@ The allocator approves or keeps each line; approved lines produce the APO file.
 ### 5.3 DC to store (DC transfer)
 
 **L-20 · DC demand.**
-- Rate = gross units sold over P-12 days (28 dev / 90 prod) on retail channel 10.
+- Rate = gross units sold over P-12 days (28; the retired engine used 90) on retail channel 10.
 - Only sizes that sold in that window are considered.
 - R-14 (ranging) and the category scope (P-18) apply.
 
@@ -395,7 +396,7 @@ Also: use each article's PLC code (some Nike articles carry 6 or 12 months) or 3
 
 **Q3 · Capacity:** 120% or 130% as the hard stop? Today 75 of 201 store × division rows are above 130%.
 **Q4 · Age ladder volume:** about 166K–308K units are 18 months+ (13–24% of stock) on the season / first-sale basis. Send to DC in weekly batches, or markdown first?
-**Q5 · How is age counted? (14 Dec)** From the store's last receipt (in dev now), the store's first receipt, or season start / first sale? The pull-out list is 166K units (AED 15.5M, 12% of store stock) on last receipt and 415K units (AED 48.8M, 30%) on season / first sale.
+**Q5 · How is age counted? (14 Dec)** From the store's last receipt (used now), the store's first receipt, or season start / first sale? The pull-out list is 166K units (AED 15.5M, 12% of store stock) on last receipt and 415K units (AED 48.8M, 30%) on season / first sale.
 **Q6 · SAP upload file (14 Dec):** confirm Delivery Date, External PO number, Comments text and the hub site order (L-34).
 **Q7 · Approvals (14 Dec):** who presses Send and for which stores · the NFS approver (tier file says TBC) · whether the size-only rule should also stop lines where the giver sells the style faster than the receiver (125 on 14 Dec).
 
@@ -405,6 +406,7 @@ Also: use each article's PLC code (some Nike articles carry 6 or 12 months) or 3
 
 | Date | Rule IDs | Change | Requested by |
 |---|---|---|---|
+| 2026-12-17 | all | The engine called "dev" became the live engine: daily run 07:15 GST (job `nike_stock_movement_pipeline`), article scorecard 07:45. The earlier 9-store engine is retired (job paused, app stopped). No rule or parameter changed. In entries below, "dev" means today's live engine and "prod" the retired one | Chida |
 | 2026-12-14 | L-30 | Review e-mail list follows the same size-only rule for dev runs (`nike_consolidation_dev.agent_review_actions_for`, `build_review_pack.py --env dev`). The prod list keeps its earlier rule: prod has no store tiers | Chida |
 | 2026-12-14 | L-30, P-19, P-20, P-33, R-21 | Auto-approval follows the business rule only: size max per tier. High value, large qty, style-speed, A+ display and top-up triggers switched off (`REVIEW_RULE = SIZE_MAX`). Review lines 1,138 → 290 | Chida |
 | 2026-12-14 | A-14, P-32, R-22, R-26 | Age counted from the store's last receipt of the style (`AGE_BASIS = LAST_GRN`), then the DC's, then the earlier basis. For now; business to confirm (Q5). Dev only | Chida |

@@ -16,7 +16,7 @@
 # MAGIC Depends on 01 (`effective_stock`, `store_intransit`, `dc_pool_stock`). Reads frozen `run_config`.
 
 # COMMAND ----------
-CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALOG}.{SCHEMA}"
+CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation_dev"; FQ = f"{CATALOG}.{SCHEMA}"
 cfg = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.run_config").collect()}
 AS_OF = cfg["AS_OF_DATE"]
 br = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_business_rules").collect()}

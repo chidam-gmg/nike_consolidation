@@ -18,7 +18,7 @@
 # MAGIC (replen), `receiver_guard_decision`, `position_post_move` and `size_status_post_move` (for 06 columns).
 
 # COMMAND ----------
-CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALOG}.{SCHEMA}"
+CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation_dev"; FQ = f"{CATALOG}.{SCHEMA}"
 cfg = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.run_config").collect()}
 rp  = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_replen_params").collect()}
 AS_OF = cfg["AS_OF_DATE"]

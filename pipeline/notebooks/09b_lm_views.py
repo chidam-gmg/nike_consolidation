@@ -17,7 +17,7 @@
 # MAGIC Depends on 09 (APO, markdown) and 01b.
 
 # COMMAND ----------
-CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALOG}.{SCHEMA}"
+CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation_dev"; FQ = f"{CATALOG}.{SCHEMA}"
 cfg = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.run_config").collect()}
 AS_OF = cfg["AS_OF_DATE"]; ATP_AS_OF = cfg.get("ATP_AS_OF") or AS_OF
 BR = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_business_rules").collect()}

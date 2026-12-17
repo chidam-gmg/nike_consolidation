@@ -1,4 +1,6 @@
-"""Run the 13-step engine once against nike_consolidation_dev (one-time submit; same DAG as the prod job).
+"""Manual one-time run of the engine against nike_consolidation_dev, the LIVE schema since 17 Dec 2026.
+The scheduled daily run is job 209452681291751 (07:15 GST); to rerun the day, "Run now" on that job is the simpler way.
+This script still reads the task list from the retired job 553755400746008 (paused, kept for this reason).
 
 Copies of the step notebooks with SCHEMA = "nike_consolidation_dev" live in NB_DEV (import them first, e.g.
 sed 's/SCHEMA = "nike_consolidation"/SCHEMA = "nike_consolidation_dev"/'). Prints the job run id and URL.

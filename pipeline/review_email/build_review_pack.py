@@ -1,16 +1,18 @@
 """Build the review pack for the stock movement engine: a pre-filled CSV of every action that needs a person, plus an
 HTML summary for the e-mail body.
 
-  python3 build_review_pack.py [--env dev|prod] [--run latest|<run_id>] [--pending-only] [--out DIR] [--force]
+  python3 build_review_pack.py [--env live|old] [--run latest|<run_id>] [--pending-only] [--out DIR] [--force]
 
 Writes <out>/nike_review_actions_<run_id>.csv, review_email.html and review_pack.json (paths, counts, subject).
 Source: sports_analytics_test.<schema>.agent_review_actions_for(run) — completed runs only. Refuses while the
 job is running (its latest tables are half-replaced) unless --force.
 
---env dev (default since 14 Dec): the dev engine and the business auto-approval rule, size only — a line needs review when
-  it takes the store above its tier's size max (Tier 1: 5 a size, Tier 2 / NFS: 3); everything else is auto-approved.
-  Same lines as the dev app's "Needs you" queue.
---env prod: the live engine. It has no store tiers, so it keeps its earlier rule (AED 1,000, 6 units, full-size top-up)."""
+--env live (default): the live engine (schema nike_consolidation_dev, live since 17 Dec 2026) and the business
+  auto-approval rule, size only — a line needs review when it takes the store above its tier's size max (Tier 1: 5 a
+  size, Tier 2 / NFS: 3); everything else is auto-approved. Same lines as the app's "Needs you" queue.
+--env old: the retired engine (schema nike_consolidation, job paused 17 Dec 2026), for looking back at its past runs
+  only. It had no store tiers and used its earlier rule (AED 1,000, 6 units, full-size top-up).
+"dev" and "prod" are still accepted and mean live and old."""
 import argparse, html, json, pathlib, sys
 from datetime import datetime, timezone, timedelta
 
@@ -18,13 +20,13 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "build" / "
 import databricks_io as dbio  # noqa: E402
 
 ENVS = {
-    "dev": dict(fq="sports_analytics_test.nike_consolidation_dev", job_id=209452681291751, run_at="11:00",
+    "live": dict(fq="sports_analytics_test.nike_consolidation_dev", job_id=209452681291751, run_at="07:15",
                 app_url="https://nike-consolidation-dev-8517174019523704.aws.databricksapps.com",
                 app_where="Inventory optimisation, Needs you",
                 rule="A line needs review when it takes the store above its tier size max: Tier 1 holds up to 5 of a size, "
                      "Tier 2 and NFS up to 3. Every other line is approved automatically. The Engine reason column shows what "
                      "the store would hold against its max."),
-    "prod": dict(fq="sports_analytics_test.nike_consolidation", job_id=553755400746008, run_at="10:30",
+    "old": dict(fq="sports_analytics_test.nike_consolidation", job_id=553755400746008, run_at="10:30",
                  app_url="https://nike-consolidation-8517174019523704.aws.databricksapps.com",
                  app_where="tab Store consolidation, Approvals",
                  rule="Full-size top-ups are DC units sent only so a store can display a full size run."),
@@ -49,17 +51,18 @@ def money(v):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--env", choices=list(ENVS), default="dev")
+    ap.add_argument("--env", choices=list(ENVS) + ["dev", "prod"], default="live")
     ap.add_argument("--run", default="latest")
     ap.add_argument("--pending-only", action="store_true")
     ap.add_argument("--out", default=".")
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
+    a.env = {"dev": "live", "prod": "old"}.get(a.env, a.env)
     E = ENVS[a.env]
     FQ, APP_URL = E["fq"], E["app_url"]
     if not a.force and job_running(E["job_id"]):
         print(json.dumps({"error": "The stock movement job is running right now; its results are not archived yet. "
-                                   "Wait for it to finish (about 8 minutes) or pass --run with an earlier run ID."}))
+                                   "Wait for it to finish (about 15 minutes) or pass --run with an earlier run ID."}))
         sys.exit(2)
 
     df = dbio.run_sql(f"SELECT * FROM {FQ}.agent_review_actions_for('{a.run.replace(chr(39), '')}')")
@@ -88,7 +91,7 @@ def main():
     rows_s = "".join(f"<tr><td>{e(r.to_site)}</td><td>{e(r.to_name)}</td><td>{r.lines:,}</td><td>{int(r.units):,}</td></tr>"
                      for r in stores.itertuples())
     who = f"the scheduled {E['run_at']} run" if run_by == "scheduled" else f"a run by {e(run_by)}"
-    tag = " (dev test)" if a.env == "dev" else ""
+    tag = " (retired engine)" if a.env == "old" else ""
     body = f"""<p>Hello,</p>
 <p><b>{len(pend):,} actions from the Nike stock movement engine{tag} need your review</b> ({len(df):,} in the file, from {who}, run {e(run_id)}, sales through {e(sales)}). Everything else in the run is routine and approved automatically.</p>
 <table><tr><th>Action</th><th>Lines</th><th>Units</th><th>Value</th></tr>{rows_t}</table>

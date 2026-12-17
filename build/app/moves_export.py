@@ -318,7 +318,7 @@ def write(run: dict, data: dict, filt: dict | None = None) -> bytes:
          "again (an open STO is not visible until goods issue). Empty until lines are approved / sent through the app.", False),
         ("DC stock (saleable) on IBT lines: saleable DC stock for that country now. If it is above 0, check DC-first before moving.", False),
         ("APO and markdown (business decisions 12 Dec)", True),
-        ("APO figures are review numbers for now (business 14 Dec): do not action them. Age in dev = months since the store "
+        ("APO figures are review numbers for now (business 14 Dec): do not action them. Age = months since the store "
          "last received the style (last GRN), for now; business to confirm the basis. "
          "APO (pull-out to DC) = stock no other store will sell, pulled back to the country's own DC after store-to-store moves. "
          "Triggers in order: AGE_18M = non-core older than 18 months (any store); AGE_TIER = Tier 1 older than 6 months or Tier 2 "

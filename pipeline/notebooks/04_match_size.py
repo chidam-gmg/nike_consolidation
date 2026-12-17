@@ -14,7 +14,7 @@
 # MAGIC   donor_bu fan-out (waterfall assumes a clean partition). Capacity cap (C6) parked. Reads `run_config`.
 
 # COMMAND ----------
-CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALOG}.{SCHEMA}"
+CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation_dev"; FQ = f"{CATALOG}.{SCHEMA}"
 cfg = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.run_config").collect()}
 # FAST-DONOR KEEP (validation point 2): when the donor sells a SKU FASTER than the receiver, it may only give
 # stock above FAST_DONOR_KEEP_DAYS of its own sales (overstock balancing stays possible; normal stock does not).

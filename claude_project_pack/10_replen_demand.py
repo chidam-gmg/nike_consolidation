@@ -13,7 +13,7 @@
 # MAGIC Nike-only (B3); scope + AS_OF inherited from run_config (via the already-country-scoped shared tables).
 
 # COMMAND ----------
-CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALOG}.{SCHEMA}"
+CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation_dev"; FQ = f"{CATALOG}.{SCHEMA}"
 rc  = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.run_config").collect()}
 rp  = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_replen_params").collect()}
 AS_OF = rc["AS_OF_DATE"]

@@ -2,6 +2,12 @@
 
 Running backlog of known shortcuts / deferred work. Newest first.
 
+**Naming (17 Dec 2026):** the engine called "dev" in the entries below is the live engine since 17 Dec 2026; the one called
+"prod" (9 stores, 10:30 run) is retired. New debt from the switch: (1) 42 tables in the live schema are shallow clones of the
+retired schema, so the retired schema cannot be dropped until they are copied in place; (2) the live schema, app and
+notebook folder still carry "dev" in their names; (3) the three step-level question spaces still read the retired schema;
+(4) there is no separate test copy of the engine any more.
+
 ---
 
 ## TD-15 · Store capacity (options × units) — IMPORTANT (2026-12-07)

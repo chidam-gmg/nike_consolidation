@@ -2,14 +2,16 @@
 Builds the create-space payload; `--create` posts it (prints space_id), `--update <space_id>` patches it."""
 import json, subprocess, sys, uuid, os, tempfile
 
-FQ = "sports_analytics_test.nike_consolidation"
+# Live engine schema since 17 Dec 2026 (the former dev schema); views built by build_merch_views.py.
+# Space settings before the switch: merch_space_backup_20261217_old_schema.json
+FQ = "sports_analytics_test." + os.environ.get("NIKE_SCHEMA", "nike_consolidation_dev")
 WAREHOUSE = "1c9706d9594f1f2f"
 TITLE = "Nike Stock Movement - Merchandising"
 DESCRIPTION = ("Ask about the Nike stock movement engine's daily results: store-to-store moves, held and kept stock, "
                "DC-to-store replenishment, lines not filled and review approvals.")
 TABLES = [f"{FQ}.merch_runs", f"{FQ}.merch_dc_replenishment", f"{FQ}.merch_store_stock"]
 
-INSTRUCTIONS = """You answer merchandising questions about the Nike stock movement engine. It runs every day at 10:30 UAE time and recommends (1) store-to-store transfers of surplus stock and (2) DC-to-store replenishment. It only recommends; people approve the exceptions.
+INSTRUCTIONS = """You answer merchandising questions about the Nike stock movement engine. It runs every day at 07:15 UAE time and recommends (1) store-to-store transfers of surplus stock and (2) DC-to-store replenishment. It only recommends; people approve the exceptions.
 
 Which run to use:
 - Unless the user names a run, a date or a scoped run, ALWAYS filter is_latest_full_run = TRUE (the latest daily run covering all countries and categories).
@@ -23,12 +25,12 @@ merch_store_stock (one row per store x size):
 - value_aed is cost value.
 
 merch_dc_replenishment (one row per store x size need):
-- status = Replenish (the DC sends units) or Not filled (store needed stock the DC is not sending; reason says why: No DC stock, DC short or blocked, Held: store would stay cut-size, Blocked: moved out under 30 days ago).
+- status = Replenish (the DC sends units) or Not filled (store needed stock the DC is not sending; reason says why: No DC stock, DC short or blocked, Held: store would stay cut-size, Blocked: moved out under 30 days ago, Blocked: store is sending this style to another store).
 - units = units sent (Replenish) or units needed (Not filled). Do not add them together.
-- reason for Replenish: Sold below 14-day cover, Display: 1 per key size, Full-size top-up (sent only to make the store full-size; needs review).
+- reason for Replenish: Sold below 14-day cover, Display: 1 per key size, Full-size top-up (sent only to make the store full-size).
 - line_value_aed is retail value of a Replenish line; annual_value_at_risk_aed is the yearly sales at risk of a Not filled line.
 
-Review: review_status is Approved / Rejected / Pending for lines that need a person (full-size top-ups, lines worth >= AED 1,000 or >= 6 units) and Not required for routine lines.
+Review: review_status is Approved / Rejected / Pending / Quantity changed, with line manager for lines that need a person, and Not required for routine lines. A line needs a person when it would take the receiving store above its tier's maximum units per size (Tier 1: 5 a size, Tier 2 and factory stores: 3). Everything else is auto-approved.
 
 Full / cut size: a store displays a style when it holds more than a threshold of its key sizes (Full size); otherwise Cut size. to_store_size_status_after shows this for the receiving store after the moves.
 

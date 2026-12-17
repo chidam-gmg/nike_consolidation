@@ -1,4 +1,8 @@
-"""Shallow-clone every managed table of nike_consolidation into nike_consolidation_dev, then set the dev store list.
+"""DO NOT RUN AS IS (17 Dec 2026). nike_consolidation_dev is now the LIVE engine schema and nike_consolidation is the
+retired one, so this script would overwrite live tables with the retired engine's. It stops unless SRC / DST are changed
+on purpose (for example to clone the live schema into a new test schema). Kept for reference.
+
+Original purpose: shallow-clone every managed table of nike_consolidation into nike_consolidation_dev, then set the dev store list.
 
 The dev app (APP_MODE=dev, NIKE_SCHEMA=nike_consolidation_dev) and dev engine runs read/write only the dev schema,
 so prod (scheduled job 553755400746008, live app) is never touched. Usage: python clone_dev_schema.py [--stores baseline]
@@ -8,6 +12,8 @@ from concurrent.futures import ThreadPoolExecutor
 from databricks.sdk import WorkspaceClient
 
 WH, SRC, DST = "1c9706d9594f1f2f", "sports_analytics_test.nike_consolidation", "sports_analytics_test.nike_consolidation_dev"
+if DST.endswith(".nike_consolidation_dev"):
+    sys.exit("Stopped: the destination is the live engine schema (nike_consolidation_dev). See the note at the top of this file.")
 w = WorkspaceClient(profile="gmg-sso")
 
 

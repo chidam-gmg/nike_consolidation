@@ -17,7 +17,7 @@ from databricks.sdk.service.sql import StatementState
 from databricks.sdk.service import jobs
 
 CATALOG = "sports_analytics_test"
-SCHEMA = os.environ.get("NIKE_SCHEMA", "nike_consolidation")   # dev app: nike_consolidation_dev (71 stores)
+SCHEMA = os.environ.get("NIKE_SCHEMA", "nike_consolidation_dev")   # live engine schema since 17 Dec 2026 (the retired engine used nike_consolidation)
 FQ = f"{CATALOG}.{SCHEMA}"
 
 WAREHOUSE_ID = os.environ.get("DATABRICKS_WAREHOUSE_ID", "1c9706d9594f1f2f")

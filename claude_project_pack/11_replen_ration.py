@@ -16,7 +16,7 @@
 # MAGIC **Invariants:** Σ alloc_primary ≤ primary pool per (country, article); Σ alloc_hub ≤ hub pool per article.
 
 # COMMAND ----------
-CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALOG}.{SCHEMA}"
+CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation_dev"; FQ = f"{CATALOG}.{SCHEMA}"
 rp = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_replen_params").collect()}
 MAX_LINE = int(rp.get("MAX_LINE_QTY", "24"))
 # R-20 (business 8 Dec, week 2): when the UAE hub holds DC_SENDS_ABOVE_UNITS or fewer of a size, outstation doors

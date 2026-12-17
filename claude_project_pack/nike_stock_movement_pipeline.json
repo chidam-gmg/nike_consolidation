@@ -1,10 +1,10 @@
 {
-  "job_id": 553755400746008,
+  "job_id": 209452681291751,
   "settings": {
     "email_notifications": {},
     "format": "MULTI_TASK",
     "max_concurrent_runs": 1,
-    "name": "nike_stock_movement_pipeline",
+    "name": "nike_stock_movement_pipeline (07:15 GST daily)",
     "parameters": [
       {
         "default": "ALL",
@@ -60,7 +60,7 @@
     },
     "schedule": {
       "pause_status": "UNPAUSED",
-      "quartz_cron_expression": "0 30 10 * * ?",
+      "quartz_cron_expression": "0 15 7 * * ?",
       "timezone_id": "Asia/Dubai"
     },
     "tasks": [
@@ -72,7 +72,7 @@
             "ATP_AS_OF": "{{job.parameters.ATP_AS_OF}}",
             "COUNTRY": "{{job.parameters.COUNTRY}}"
           },
-          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline/00_config_validation",
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/00_config_validation",
           "source": "WORKSPACE"
         },
         "run_if": "ALL_SUCCESS",
@@ -87,7 +87,7 @@
         ],
         "email_notifications": {},
         "notebook_task": {
-          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline/01_effective_stock",
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/01_effective_stock",
           "source": "WORKSPACE"
         },
         "run_if": "ALL_SUCCESS",
@@ -102,7 +102,7 @@
         ],
         "email_notifications": {},
         "notebook_task": {
-          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline/02_ros_cover_classify",
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/02_ros_cover_classify",
           "source": "WORKSPACE"
         },
         "run_if": "ALL_SUCCESS",
@@ -113,11 +113,14 @@
         "depends_on": [
           {
             "task_key": "classify"
+          },
+          {
+            "task_key": "business_inputs"
           }
         ],
         "email_notifications": {},
         "notebook_task": {
-          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline/03_pools_guards",
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/03_pools_guards",
           "source": "WORKSPACE"
         },
         "run_if": "ALL_SUCCESS",
@@ -132,7 +135,7 @@
         ],
         "email_notifications": {},
         "notebook_task": {
-          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline/04_match_size",
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/04_match_size",
           "source": "WORKSPACE"
         },
         "run_if": "ALL_SUCCESS",
@@ -147,7 +150,7 @@
         ],
         "email_notifications": {},
         "notebook_task": {
-          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline/05_size_curve",
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/05_size_curve",
           "source": "WORKSPACE"
         },
         "run_if": "ALL_SUCCESS",
@@ -161,11 +164,14 @@
           },
           {
             "task_key": "receiver_guard"
+          },
+          {
+            "task_key": "apo"
           }
         ],
         "email_notifications": {},
         "notebook_task": {
-          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline/06_score_output",
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/06_score_output",
           "source": "WORKSPACE"
         },
         "run_if": "ALL_SUCCESS",
@@ -180,7 +186,7 @@
         ],
         "email_notifications": {},
         "notebook_task": {
-          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline/07_history_archive",
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/07_history_archive",
           "source": "WORKSPACE"
         },
         "run_if": "ALL_SUCCESS",
@@ -195,7 +201,7 @@
         ],
         "email_notifications": {},
         "notebook_task": {
-          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline/10_replen_demand",
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/10_replen_demand",
           "source": "WORKSPACE"
         },
         "run_if": "ALL_SUCCESS",
@@ -210,7 +216,7 @@
         ],
         "email_notifications": {},
         "notebook_task": {
-          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline/11_replen_ration",
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/11_replen_ration",
           "source": "WORKSPACE"
         },
         "run_if": "ALL_SUCCESS",
@@ -224,11 +230,14 @@
           },
           {
             "task_key": "receiver_guard"
+          },
+          {
+            "task_key": "apo"
           }
         ],
         "email_notifications": {},
         "notebook_task": {
-          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline/12_replen_output",
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/12_replen_output",
           "source": "WORKSPACE"
         },
         "run_if": "ALL_SUCCESS",
@@ -243,7 +252,7 @@
         ],
         "email_notifications": {},
         "notebook_task": {
-          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline/13_replen_history",
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/13_replen_history",
           "source": "WORKSPACE"
         },
         "run_if": "ALL_SUCCESS",
@@ -261,11 +270,56 @@
         ],
         "email_notifications": {},
         "notebook_task": {
-          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline/08_receiver_guard",
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/08_receiver_guard",
           "source": "WORKSPACE"
         },
         "run_if": "ALL_SUCCESS",
         "task_key": "receiver_guard",
+        "timeout_seconds": 0
+      },
+      {
+        "depends_on": [
+          {
+            "task_key": "effective_stock"
+          }
+        ],
+        "email_notifications": {},
+        "notebook_task": {
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/01b_business_inputs",
+          "source": "WORKSPACE"
+        },
+        "run_if": "ALL_SUCCESS",
+        "task_key": "business_inputs",
+        "timeout_seconds": 0
+      },
+      {
+        "depends_on": [
+          {
+            "task_key": "receiver_guard"
+          }
+        ],
+        "email_notifications": {},
+        "notebook_task": {
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/09_apo",
+          "source": "WORKSPACE"
+        },
+        "run_if": "ALL_SUCCESS",
+        "task_key": "apo",
+        "timeout_seconds": 0
+      },
+      {
+        "depends_on": [
+          {
+            "task_key": "apo"
+          }
+        ],
+        "email_notifications": {},
+        "notebook_task": {
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/09b_lm_views",
+          "source": "WORKSPACE"
+        },
+        "run_if": "ALL_SUCCESS",
+        "task_key": "lm_views",
         "timeout_seconds": 0
       }
     ],

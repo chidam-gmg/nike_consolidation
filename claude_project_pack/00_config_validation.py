@@ -15,7 +15,7 @@
 # COMMAND ----------
 import uuid
 from datetime import datetime, timezone
-CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALOG}.{SCHEMA}"
+CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation_dev"; FQ = f"{CATALOG}.{SCHEMA}"
 
 # COMMAND ----------
 defaults = {r["param_name"]: (r["param_value"] or "")

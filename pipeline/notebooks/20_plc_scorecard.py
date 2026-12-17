@@ -3,7 +3,7 @@
 # MAGIC # 20 · Article life-cycle scorecard (dev)
 # MAGIC Builds `plc_article_country`, `plc_article_store`, `plc_article_decision` for the dev app's Sell-through page.
 # MAGIC Read-only on the engine. Sell-through is read from the sell-through pipeline's tables, never recomputed.
-# MAGIC Generated from `pipeline/dev/plc_build.py`; edit that file, not this one. Runs daily in job `nike_article_scorecard_DEV`, after the dev engine run.
+# MAGIC Generated from `pipeline/dev/plc_build.py`; edit that file, not this one. Runs daily in job `nike_article_scorecard` (07:45 GST), after the engine run.
 
 # COMMAND ----------
 

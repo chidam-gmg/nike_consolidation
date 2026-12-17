@@ -45,6 +45,6 @@ cat > "$OUT/PACK_INFO.md" <<EOF
 # Pack info
 - Built: $(date '+%Y-%m-%d %H:%M %Z')
 - Source: local working copy, branch \`$BRANCH\`, commit \`$COMMIT\`, $DIRTY uncommitted engine/rulebook file change(s) included
-- The production job runs the notebooks in the Databricks workspace; this pack is a copy of the local code on the date above.
+- The live job (07:15 GST daily, the engine called "dev" before 17 Dec 2026) runs these notebooks in the Databricks workspace; this pack is a copy of the local code on the date above.
 EOF
 echo "Pack ready: $OUT/ ($(ls "$OUT" | wc -l | tr -d ' ') files). Upload all of them to the Claude Project."

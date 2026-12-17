@@ -10,7 +10,7 @@
 # MAGIC - **`replen_stats`** — one headline row for the run log.
 
 # COMMAND ----------
-CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALOG}.{SCHEMA}"
+CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation_dev"; FQ = f"{CATALOG}.{SCHEMA}"
 rc = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.run_config").collect()}
 AS_OF = rc["AS_OF_DATE"]
 REVIEW_TAG = "Review - moving to make full size"

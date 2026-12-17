@@ -1,4 +1,34 @@
-# Dev schema for the dev app
+# Live engine (the former dev) — read this first
+
+**Since 17 Dec 2026 the set-up below is the live one.** It was called "dev" until then. Only the label changed: no engine
+notebook, table, rule or parameter was touched. Names that still contain "dev" are live:
+
+| What | Live (since 17 Dec) | Retired |
+|---|---|---|
+| Schema | `sports_analytics_test.nike_consolidation_dev` (70 stores, 4 categories) | `sports_analytics_test.nike_consolidation` (9 stores) |
+| Engine job | `nike_stock_movement_pipeline (07:15 GST daily)`, id 209452681291751, 16 tasks | `nike_stock_movement_pipeline_OLD`, id 553755400746008, paused |
+| Scorecard job | `nike_article_scorecard (07:45 GST daily)`, id 956538394917873 | none |
+| Notebooks | `/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev` (= `pipeline/notebooks` in this repo, byte for byte) | `nike-consolidation-pipeline` |
+| App | `nike-consolidation-dev`, source folder `nike-consolidation-app-dev`, manifest `build/deploy/app.dev.yaml` | `nike-consolidation`, stopped |
+| App start / stop | `nike-app-autostart (07:00 GST Mon-Fri)` 361640960001508, `nike-app-autostop (19:00 GST Mon-Fri)` 520419458193204 | `nike-app-autostart_OLD`, `nike-app-autostop_OLD`, paused |
+| Question space | `Nike Stock Movement - Merchandising` (01f1d371857d11438cd5701cb35f9a2c) reads `merch_*` views in the live schema | settings before the switch: `pipeline/genie/merch_space_backup_20261217_old_schema.json` |
+| Review e-mail | `build_review_pack.py` default `--env live` | `--env old` |
+
+Things to know:
+- **Do not drop or clean the retired schema.** 42 tables in the live schema (most `cfg_` tables included) are shallow
+  clones that still read its files. Make them independent first (deep copy in place).
+- **`clone_dev_schema.py` now stops on start.** Run as it was, it would overwrite live tables with the retired engine's.
+- `APP_MODE=dev` stays in the manifest. It only keeps the Engine page read-only (no Run button, no configuration uploads).
+- `pipeline/notebooks` carries `SCHEMA = "nike_consolidation_dev"`, so importing a notebook needs no `sed` step any more.
+- The three step-level question spaces (`pipeline/genie/agents`) still read the retired schema and its 13-step job. Not switched yet.
+- Roll back: unpause the three `_OLD` jobs, start the `nike-consolidation` app, and run
+  `NIKE_SCHEMA=nike_consolidation python3 pipeline/genie/merch_space.py --update 01f1d371857d11438cd5701cb35f9a2c`.
+
+Everything below is the history of how this set-up was built. In it, "dev" means today's live set-up and "prod" the retired one.
+
+---
+
+# History: the dev schema (now live)
 
 Prod and the dev app used to share `sports_analytics_test.nike_consolidation`. The dev app now reads its own copy,
 `nike_consolidation_dev`, so store-list and scope experiments never reach the scheduled prod run.

@@ -1,7 +1,7 @@
 # Min/Max Replenishment and Article Lifecycle Management — Proposal
 
 *Prepared 2026-12-07. Proposal only: nothing here is built. Builds on `Replenishment_Approach.md` (2026-08-18) and
-the current dev engine (consolidation 00–08, DC replenishment 10–13, opening packs, return to DC).*
+the current engine (consolidation 00–08, DC replenishment 10–13, opening packs, return to DC).*
 
 ---
 
@@ -120,7 +120,7 @@ Back-test on the last 26 weeks of actual sales and stock, per store × SKU, repl
 | Min/max at 95% fill rate | Same |
 
 **Pass criteria (proposed):** same or better fill rate with **≥30% fewer lines** and no increase in cover. Then a
-shadow run in dev beside the current logic for 2 weeks, and an allocator review, before it replaces anything.
+shadow run beside the current logic for 2 weeks, and an allocator review, before it replaces anything.
 
 **Decisions needed from business:**
 - fill-rate targets by segment;
@@ -221,7 +221,7 @@ Guardrails for the agent:
 
 | Phase | Scope | Builds on | Needs from business / data | Indicative effort |
 |---|---|---|---|---|
-| **0. Stabilise** | Close the validation fixes; business sign-off on the current engine; clarification items (TD-14) | Current dev engine | TD-14 answers; STO feed (TD-8); capacity file (TD-15) | 2–4 weeks |
+| **0. Stabilise** | Close the validation fixes; business sign-off on the current engine; clarification items (TD-14) | Current engine | TD-14 answers; STO feed (TD-8); capacity file (TD-15) | 2–4 weeks |
 | **1. Lifecycle tracker** | Per style: PLC dates, sell-through to date vs target curve, projected end sell-through, zero-seller and low sell-through flags with the recommended existing lever (rebalance, return to DC, NVS). Deterministic, in the app | Sales, stock, launch dates (SP27 catalogue intro dates), return to DC | PLC length and sell-through target per category; sell-through definition; NVS rules | 4–6 weeks |
 | **2. Min/max replenishment** | Part A model; capacity cap; expected-sales rationing; auto-approval of in-policy lines; back-test, then shadow run | 10/11, lead times (TD-6) | Fill-rate targets, delivery days, minimum line qty, clusters | 6–8 weeks |
 | **3. Price elasticity + markdown recommender** | Elasticity models; markdown suggestions for styles behind their curve (smallest step that closes the gap); simulate before / after; human approval; test on a subset of stores or one country first | Phase 1 projections | **Price and markdown history, promo calendar**, cost/margin, Nike markdown rules | 8–12 weeks |

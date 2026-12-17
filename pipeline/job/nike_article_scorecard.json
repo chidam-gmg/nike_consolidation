@@ -1,0 +1,39 @@
+{
+  "job_id": 956538394917873,
+  "settings": {
+    "description": "Dev only. Rebuilds plc_article_country / plc_article_store / plc_article_decision for the dev app's Sell-through page, after the dev engine run. Reads engine outputs and the sell-through tables; writes nothing else.",
+    "email_notifications": {},
+    "format": "MULTI_TASK",
+    "max_concurrent_runs": 1,
+    "name": "nike_article_scorecard (07:45 GST daily)",
+    "queue": {
+      "enabled": true
+    },
+    "schedule": {
+      "pause_status": "UNPAUSED",
+      "quartz_cron_expression": "0 45 7 * * ?",
+      "timezone_id": "Asia/Dubai"
+    },
+    "tags": {
+      "env": "dev",
+      "project": "nike_consolidation"
+    },
+    "tasks": [
+      {
+        "email_notifications": {},
+        "max_retries": 1,
+        "min_retry_interval_millis": 300000,
+        "notebook_task": {
+          "notebook_path": "/Users/chidambaram.s@gmg.com/nike-consolidation-pipeline-dev/20_plc_scorecard",
+          "source": "WORKSPACE"
+        },
+        "retry_on_timeout": false,
+        "run_if": "ALL_SUCCESS",
+        "task_key": "scorecard",
+        "timeout_seconds": 3600
+      }
+    ],
+    "timeout_seconds": 0,
+    "webhook_notifications": {}
+  }
+}

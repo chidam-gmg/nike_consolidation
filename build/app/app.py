@@ -257,7 +257,7 @@ def is_access_error(e) -> bool:
 
 def access_message(e) -> str:
     return ("You don't have access to the plan data yet. Ask the app owner to give you read access to "
-            "sports_analytics_test.nike_consolidation and use of the SQL warehouse, then reload this page.")
+            f"{dbio.FQ} and use of the SQL warehouse, then reload this page.")
 
 
 # ---------- palette ----------
@@ -458,7 +458,7 @@ with st.expander("Run parameters", expanded=(ss.run_state in ("empty", "error"))
 
     st.markdown("**Configuration**")
     st.caption("Nike brand list and category converter are maintained as engine tables "
-               "(`sports_analytics_test.nike_consolidation.cfg_brand_mapping` / `cfg_category_converter`) — "
+               f"(`{dbio.FQ}.cfg_brand_mapping` / `cfg_category_converter`) — "
                "no upload needed. The active store list, size-curve and BU-eligibility can be replaced below.")
     uc = st.columns(3)
     up_size = uc[0].file_uploader(
@@ -902,9 +902,9 @@ def _render_brief_and_forecast(tab_brief, tab_fc, tab_new=None):
 
                 # ---------- Line manager review: modified / rejected lines routed to the signed-in manager ----------
                 st.markdown("##### Line manager review")
-                _dev_all = DEV and st.toggle("Dev: also show changes with no line manager mapped", value=True, key="lm_all",
+                _dev_all = DEV and st.toggle("Also show changes with no line manager mapped", value=True, key="lm_all",
                                              help="Until the company directory is connected, unmapped changes have no "
-                                                  "manager; in the dev app you can act as one to test the flow")
+                                                  "manager; you can act as one to test the flow")
                 try:
                     _mq = dbio.load_manager_queue(_alrid, _me, include_unassigned=_dev_all)
                 except Exception as e:
@@ -1234,7 +1234,7 @@ elif ss.run_state == "results":
                        "Cross-border depth & the sparse one-off tail are out of scope (allocation / consolidation).")
         else:
             st.info("No replenishment recommendations available — run the `replenishment_pipeline_P1` job "
-                    "(reads `sports_analytics_test.nike_consolidation.replen_recommendations`).")
+                    f"(reads `{dbio.FQ}.replen_recommendations`).")
 
     # ============ TAB 0: ALL — one combined table, all move columns + Action ============
     with tab_all:

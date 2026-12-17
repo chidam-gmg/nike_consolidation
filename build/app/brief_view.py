@@ -280,7 +280,7 @@ def render(b: dict, run_id: str, theme: str, me: str, dev: bool, dec_lines: pd.D
         if len(lq) or len(aq):
             with st.container(border=True):
                 st.markdown(f'<div class="bf-panel"><h4>Waiting for your sign-off</h4><span class="bf-note">'
-                            f'{len(lq) + len(aq)} change(s) from planners{" · dev: unmapped changes shown" if dev else ""}</span></div>',
+                            f'{len(lq) + len(aq)} change(s) from planners{" · unmapped changes shown" if dev else ""}</span></div>',
                             unsafe_allow_html=True)
                 for r in aq.head(6).itertuples():
                     st.markdown(f"**{r.card_type}** · {r.title} — {r.reason or ''}  \n<span class='bf-note'>by {r.decided_by}</span>",

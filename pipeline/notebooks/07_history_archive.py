@@ -18,7 +18,7 @@
 
 # COMMAND ----------
 from pyspark.sql import functions as F
-CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALOG}.{SCHEMA}"
+CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation_dev"; FQ = f"{CATALOG}.{SCHEMA}"
 cfg = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.run_config").collect()}
 RUN_ID   = cfg["RUN_ID"]
 RUN_TS   = cfg["RUN_TS"]

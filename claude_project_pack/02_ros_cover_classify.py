@@ -13,7 +13,7 @@
 # MAGIC (1 row/Location×Material; missing GRN ⇒ NOT new-to-store). Reads frozen `run_config`.
 
 # COMMAND ----------
-CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation"; FQ = f"{CATALOG}.{SCHEMA}"
+CATALOG = "sports_analytics_test"; SCHEMA = "nike_consolidation_dev"; FQ = f"{CATALOG}.{SCHEMA}"
 cfg = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.run_config").collect()}
 AS_OF = cfg["AS_OF_DATE"]; ROS_WIN = int(cfg["ROS_WINDOW_DAYS"])
 NEW_DAYS = int(cfg["NEW_TO_STORE_DAYS"]); SLOW_THR = int(cfg["SLOW_MOVING_THRESHOLD_DAYS"])
