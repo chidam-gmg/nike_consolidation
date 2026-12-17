@@ -429,3 +429,21 @@ share is biased low. Structural finding (thin country DCs, UAE=85% of DC stock) 
 - **Open: Egypt margin.** Cost in these tables looks unconverted for Egypt (2,138 a unit against a price of 370), so
   `margin_life_aed` is not usable for Egypt.
 - **For the buy review (later).** New stock only, old sells first: (life sales − leftover) ÷ new deliveries.
+
+## TD-19 · Margin test: what it does not know yet (2026-12-18)
+
+The margin test (rulebook A-21) is live in the scorecard. Open points, in the order they matter:
+
+- **Price response.** `md_max_discount` is the deepest discount at which a marked-down sale still beats the outlet. It is
+  a floor, not a recommendation: the right discount depends on how many extra units a price cut sells and on the margin
+  given away on units that would have sold anyway. Needs the promotion history business shared on 16 Dec (not yet in the
+  project folder) and price history. This is the markdown recommender (later phase).
+- **Outlet capacity.** The outlet is assumed to take any volume at its average price. In fact more stock there means
+  deeper discounts. Until measured, read `margin_at_stake_aed` as a lower bound.
+- **Movement cost.** One flat cost (`run_config.MOVEMENT_COST_PER_UNIT`, AED 5) for every route, so 18 of 13,305 actions
+  fail the test. Logistics cost by route (awaited, rulebook A-10) would make it bite on cross-border and low-value lines.
+- **Outlet value by country.** Outside the UAE the outlet's share of list price is measured on fewer articles; Bahrain and
+  Oman read low (15–29%). Egypt's list prices should be checked (full-price stores net 48–63% of list there).
+- **Time.** A unit sold in week 3 and one sold in week 12 count the same; no holding cost or space value.
+- **Decision points.** When in the life each lever is allowed (moves until which week, markdown from which week) is
+  still the earlier logic; the margin test will set the cut-off per article once that step is built.

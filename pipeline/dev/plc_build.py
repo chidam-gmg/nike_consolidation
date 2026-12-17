@@ -18,11 +18,17 @@ SPLIT = "project_mang_analytics.dev_test.WareHouse_SOH_Split_All_BU_Region"    #
 WH_BU, OUTLET_BU, OUTLET_FEEDER_BU = "COMMON_WH", "FOL_RTL", "NIKE_RTL"        # outlet receipts are charged to the Nike stores BU for now
 SCORE_BU = "NIKE_RTL"                    # the BU the scorecard judges (Nike stores); other BUs are in plc_life_sell_through
 CURVE_MIN_UNITS, CURVE_MIN_ARTICLES = 30, 100   # reference curve: articles with fewer units are left out; a division needs this many articles
+# Margin test (A-21): what a unit earns at the outlet, and what an action costs
+OUTLET_MIN_UNITS, OUTLET_MIN_ARTICLES = 5, 30   # an article's own outlet price needs this many units; a division ratio this many articles
+OUTLET_DEFAULT_RATIO = 0.35                     # outlet price as a share of the full-price store price when nothing else is known
+OUTLET_LEGS = 2                                 # a unit reaches the outlet through the DC: two movements
 DEFAULT_LIFE_WEEKS, DEFAULT_TARGET, DECAY = 13, 0.75, 0.85
 EXPAND_HAIRCUT = 0.5      # a store new to an article is assumed to sell it at half the pace of the stores that carry it (assumption)                    # business 16 Dec: missing life = 3 months, 75%
 
 def q(sql): return sq.sql(sql)
-AS_OF = dict(q(f"SELECT param_name, param_value FROM {S}.run_config")[1])["AS_OF_DATE"]
+_cfg = dict(q(f"SELECT param_name, param_value FROM {S}.run_config")[1])
+AS_OF = _cfg["AS_OF_DATE"]
+MOVE_COST = float(_cfg.get("MOVEMENT_COST_PER_UNIT", 5.0))     # AED per unit per movement, the engine's own setting
 
 CTES = f"""
 reg AS (SELECT * FROM VALUES ('UAE','AE'),('KSA','SA'),('QTR','QA'),('KWT','KW'),('OMN','OM'),('BAH','BH'),('EGY','EG') AS t(region, country)),
@@ -58,6 +64,52 @@ SELECT division, 13 life_weeks, step, ROUND(GREATEST(u, 0) / tot, 4) step_share,
        ROUND(SUM(GREATEST(u, 0)) OVER (PARTITION BY division ORDER BY step) / SUM(GREATEST(u, 0)) OVER (PARTITION BY division), 4) cum_share,
        articles, DATE'{AS_OF}' as_of_date, current_timestamp() built_at
 FROM s""")
+
+
+def build_outlet():
+    """What a unit earns at the factory outlet (rulebook A-21), for the margin test. Two tables, read-only sources.
+    plc_outlet_value: per article x country, the list price (ORP) and the net price it sold for in the last 12 months in
+    the scored BU's stores and in the outlet (net of VAT, AED; a price needs OUTLET_MIN_UNITS units).
+    plc_outlet_ratio: per division and country (and all countries), the net price as a share of the list price, in the
+    outlet and in the scored BU's stores. An article that has not been to the outlet is valued at its list price x the
+    outlet's share: articles reach the outlet late and cheap, so comparing with their own full-price history would flatter it."""
+    q(f"""CREATE OR REPLACE TABLE {S}.plc_outlet_value AS
+WITH {CTES},
+x AS (SELECT a.Article_Code generic_article, r.country, a.Sell_Through_BU bu, SUM(a.Net_Sold_Qty) u, SUM(a.Net_Sales_Value_without_VAT_AED) v,
+             SUM(CASE WHEN a.Unit_ORP_AED > 0 THEN a.Net_Sold_Qty * a.Unit_ORP_AED END) list_value,
+             SUM(CASE WHEN a.Unit_ORP_AED > 0 THEN a.Net_Sales_Value_without_VAT_AED END) v_listed
+      FROM {AGG} a JOIN reg r ON r.region = a.Sell_Through_Region
+      WHERE a.Date > CAST(date_sub(DATE'{AS_OF}', 365) AS STRING) AND a.Date <= '{AS_OF}' AND a.Sell_Through_BU IN ('{SCORE_BU}', '{OUTLET_BU}')
+        AND a.Net_Sold_Qty <> 0 AND a.Article_Code IN (SELECT generic_article FROM {S}.article_age)
+      GROUP BY 1, 2, 3),
+s AS (SELECT generic_article, country,
+             SUM(CASE WHEN bu = '{SCORE_BU}' THEN u ELSE 0 END) fp_units,
+             MAX(CASE WHEN bu = '{SCORE_BU}' AND u >= {OUTLET_MIN_UNITS} AND v > 0 THEN v / u END) fp_price_u,
+             SUM(CASE WHEN bu = '{SCORE_BU}' THEN list_value END) fp_list_value, SUM(CASE WHEN bu = '{SCORE_BU}' THEN v_listed END) fp_sales_listed,
+             SUM(CASE WHEN bu = '{OUTLET_BU}' THEN u ELSE 0 END) outlet_units,
+             MAX(CASE WHEN bu = '{OUTLET_BU}' AND u >= {OUTLET_MIN_UNITS} AND v > 0 THEN v / u END) outlet_price_u,
+             SUM(CASE WHEN bu = '{OUTLET_BU}' THEN list_value END) outlet_list_value, SUM(CASE WHEN bu = '{OUTLET_BU}' THEN v_listed END) outlet_sales_listed
+      FROM x GROUP BY 1, 2),
+lp AS (SELECT a.Article_Code generic_article, r.country, MAX(a.Unit_ORP_AED) list_price_u     -- today's list price, from the last 60 days
+       FROM {AGG} a JOIN reg r ON r.region = a.Sell_Through_Region
+       WHERE a.Date > CAST(date_sub(DATE'{AS_OF}', 60) AS STRING) AND a.Date <= '{AS_OF}' AND a.Unit_ORP_AED > 0 AND a.Sell_Through_BU = '{SCORE_BU}'
+         AND a.Article_Code IN (SELECT generic_article FROM {S}.article_age)
+       GROUP BY 1, 2),
+k AS (SELECT generic_article, country FROM s UNION SELECT generic_article, country FROM lp)
+SELECT k.generic_article, k.country, CASE WHEN g.division = 'EQUIPMENT' THEN 'ACCESSORIES' ELSE g.division END division,
+       lp.list_price_u, COALESCE(s.fp_units, 0) fp_units, s.fp_price_u, COALESCE(s.outlet_units, 0) outlet_units, s.outlet_price_u,
+       s.fp_list_value, s.fp_sales_listed, s.outlet_list_value, s.outlet_sales_listed, DATE'{AS_OF}' as_of_date
+FROM k LEFT JOIN s ON s.generic_article = k.generic_article AND s.country = k.country
+LEFT JOIN lp ON lp.generic_article = k.generic_article AND lp.country = k.country
+LEFT JOIN gen g ON g.generic_article = k.generic_article""")
+    q(f"""CREATE OR REPLACE TABLE {S}.plc_outlet_ratio AS
+WITH b AS (SELECT * FROM {S}.plc_outlet_value WHERE division IS NOT NULL),
+r AS (SELECT country, division, SUM(outlet_sales_listed) / NULLIF(SUM(outlet_list_value), 0) outlet_to_list, SUM(fp_sales_listed) / NULLIF(SUM(fp_list_value), 0) fp_to_list,
+             SUM(CASE WHEN outlet_list_value > 0 THEN 1 ELSE 0 END) outlet_articles, SUM(outlet_units) outlet_units FROM b GROUP BY 1, 2
+      UNION ALL
+      SELECT 'ALL', division, SUM(outlet_sales_listed) / NULLIF(SUM(outlet_list_value), 0), SUM(fp_sales_listed) / NULLIF(SUM(fp_list_value), 0),
+             SUM(CASE WHEN outlet_list_value > 0 THEN 1 ELSE 0 END), SUM(outlet_units) FROM b GROUP BY 2)
+SELECT *, DATE'{AS_OF}' as_of_date FROM r WHERE outlet_articles >= {OUTLET_MIN_ARTICLES} AND outlet_to_list > 0""")
 
 
 def build_country():
@@ -106,7 +158,7 @@ b AS (SELECT u.country, u.generic_article, st.product_title, g.division, st.gend
         CASE WHEN lf.base_units >= 5 AND lf.life_sell_through IS NOT NULL THEN lf.sold_life END sold,
         CASE WHEN lf.base_units >= 5 AND lf.life_sell_through IS NOT NULL THEN lf.base_units END delivered,
         CASE WHEN lf.base_units >= 5 AND lf.life_sell_through IS NOT NULL THEN lf.life_sell_through END st_now,
-        lf.on_hand_now life_on_hand, lf.wh_share_now life_dc_share, lf.outlet_in_life,
+        lf.on_hand_now life_on_hand, lf.wh_share_now life_dc_share, lf.outlet_in_life, lf.net_sales_life_aed,
         CASE WHEN st.delivered >= 5 AND st.st_received <= 1 THEN st.st_received WHEN ss.store_base >= 5 THEN ss.store_sold / ss.store_base END st_email,   -- the e-mail's reading, for comparison
         COALESCE(k.store_stock, 0) store_stock, COALESCE(k.fol_stock, 0) fol_stock, COALESCE(k.stores_with_stock, 0) stores_with_stock, k.unit_cost_aed,
         COALESCE(d.dc_stock, 0) dc_stock, COALESCE(d.dc_stock_own, 0) dc_stock_own, COALESCE(d.dc_stock_hub, 0) dc_stock_hub, COALESCE(r.sold_4wk, 0) sold_4wk, COALESCE(r.sold_13wk, 0) sold_13wk, COALESCE(r.wu, 0) wu
@@ -119,7 +171,7 @@ b AS (SELECT u.country, u.generic_article, st.product_title, g.division, st.gend
       LEFT JOIN stk k ON k.country = u.country AND k.generic_article = u.generic_article
       LEFT JOIN dc d ON d.country = u.country AND d.generic_article = u.generic_article
       LEFT JOIN sst ss ON ss.country = u.country AND ss.generic_article = u.generic_article
-      LEFT JOIN (SELECT country, generic_article, sold_life, base_units, on_hand_now, wh_share_now, outlet_in_life, life_sell_through
+      LEFT JOIN (SELECT country, generic_article, sold_life, base_units, on_hand_now, wh_share_now, outlet_in_life, life_sell_through, net_sales_life_aed
                  FROM {S}.plc_life_sell_through WHERE bu = '{SCORE_BU}') lf ON lf.country = u.country AND lf.generic_article = u.generic_article
       LEFT JOIN rate r ON r.country = u.country AND r.generic_article = u.generic_article),
 -- Launch date (business 17 Dec): the article's own, = later of the current season's Retail Intro Date (TRASIX; a carry-over gets a new
@@ -275,20 +327,60 @@ ex AS (SELECT t.country, t.generic_article, SUM(t.rate_wk) rate_carry, SUM(i.idx
 rep AS (SELECT country, parent_article generic_article, SUM(recommended_qty) eng_dc_qty FROM {S}.replen_recommendations_history WHERE run_id = '{run}' GROUP BY 1, 2),
 ibt AS (SELECT country, parent_article generic_article, SUM(recommended_qty) eng_move_qty FROM {S}.recommendations_history WHERE run_id = '{run}' GROUP BY 1, 2),
 apo AS (SELECT country, generic_article, SUM(apo_qty) eng_pullout_qty FROM {S}.apo_recommendations_history WHERE run_id = '{run}' GROUP BY 1, 2),
+-- Margin test (A-21). A unit either sells in a full-price store or ends at the outlet; an action is worth taking only when
+-- the extra full-price margin it brings is more than the action costs.
+ac AS (SELECT a.*, CASE WHEN a.division = 'EQUIPMENT' THEN 'ACCESSORIES' ELSE a.division END mdiv FROM {S}.plc_article_country a),
+mk AS (SELECT country, mdiv, SUM(net_sales_life_aed) / SUM(sold * unit_cost_aed) markup FROM ac
+       WHERE sold >= {OUTLET_MIN_UNITS} AND unit_cost_aed > 0 AND net_sales_life_aed > 0 GROUP BY 1, 2),
+px AS (SELECT a.country, a.generic_article, ov.list_price_u,
+         COALESCE(CASE WHEN a.sold >= {OUTLET_MIN_UNITS} AND a.net_sales_life_aed > 0 THEN a.net_sales_life_aed / a.sold END, ov.fp_price_u,
+                  ov.list_price_u * COALESCE(rc.fp_to_list, ra.fp_to_list), a.unit_cost_aed * mk.markup) price_u,
+         CASE WHEN a.sold >= {OUTLET_MIN_UNITS} AND a.net_sales_life_aed > 0 THEN 'This life' WHEN ov.fp_price_u IS NOT NULL THEN 'Last 12 months'
+              WHEN ov.list_price_u * COALESCE(rc.fp_to_list, ra.fp_to_list) IS NOT NULL THEN 'List price and division share'
+              WHEN a.unit_cost_aed * mk.markup IS NOT NULL THEN 'Cost and division mark-up' END price_basis,
+         ov.outlet_price_u own_outlet_price_u, ov.list_price_u * COALESCE(rc.outlet_to_list, ra.outlet_to_list) list_outlet_price_u,
+         CASE WHEN ov.outlet_price_u IS NOT NULL THEN 'Own outlet sales' WHEN ov.list_price_u * rc.outlet_to_list IS NOT NULL THEN 'List price and outlet share, this country'
+              WHEN ov.list_price_u * ra.outlet_to_list IS NOT NULL THEN 'List price and outlet share, all countries' ELSE 'Default share of full price' END outlet_basis
+       FROM ac a LEFT JOIN {S}.plc_outlet_value ov ON ov.country = a.country AND ov.generic_article = a.generic_article
+       LEFT JOIN mk ON mk.country = a.country AND mk.mdiv = a.mdiv
+       LEFT JOIN {S}.plc_outlet_ratio rc ON rc.country = a.country AND rc.division = a.mdiv
+       LEFT JOIN {S}.plc_outlet_ratio ra ON ra.country = 'ALL' AND ra.division = a.mdiv),
+mg AS (SELECT country, generic_article, list_price_u, price_u, price_basis, outlet_basis,
+              COALESCE(own_outlet_price_u, list_outlet_price_u, price_u * {OUTLET_DEFAULT_RATIO}) outlet_price_u FROM px),
 b AS (SELECT a.*, COALESCE(s.surplus_units, 0) surplus_units, COALESCE(s.short_units, 0) short_units, COALESCE(s.surplus_t1, 0) surplus_t1, COALESCE(s.short_t2, 0) short_t2,
         COALESCE(s.idle_stores, 0) idle_stores, COALESCE(s.short_stores, 0) short_stores, COALESCE(s.fp_stores, 0) fp_stores,
         COALESCE(r.eng_dc_qty, 0) eng_dc_qty, COALESCE(i.eng_move_qty, 0) eng_move_qty, COALESCE(p.eng_pullout_qty, 0) eng_pullout_qty,
         GREATEST(a.target * a.delivered - a.sold - LEAST(a.proj_units, a.available), 0) gap_units,
         ci.fp_stores_country, COALESCE(ex.carry_stores, 0) carry_stores,
+        mg.list_price_u, mg.price_u, mg.price_basis, mg.outlet_price_u, mg.outlet_basis,
+        mg.price_u - a.unit_cost_aed fp_margin_u, mg.outlet_price_u - a.unit_cost_aed - {OUTLET_LEGS} * {MOVE_COST} outlet_margin_u,
+        mg.price_u - mg.outlet_price_u + {OUTLET_LEGS} * {MOVE_COST} uplift_u,       -- a full-price sale against the same unit ending at the outlet
+        GREATEST(a.available - LEAST(a.proj_units, a.available), 0) leftover_units,     -- what the BU is expected to still hold when the life ends
         COALESCE({EXPAND_HAIRCUT} * ex.rate_carry / NULLIF(ex.idx_carry, 0) * GREATEST(ci.idx_all - ex.idx_carry, 0) * ex.horizon_weeks, 0) expand_potential
-      FROM {S}.plc_article_country a LEFT JOIN s ON s.country = a.country AND s.generic_article = a.generic_article
+      FROM (SELECT * EXCEPT (mdiv) FROM ac) a LEFT JOIN s ON s.country = a.country AND s.generic_article = a.generic_article
       LEFT JOIN ci ON ci.country = a.country LEFT JOIN ex ON ex.country = a.country AND ex.generic_article = a.generic_article
       LEFT JOIN rep r ON r.country = a.country AND r.generic_article = a.generic_article
       LEFT JOIN ibt i ON i.country = a.country AND i.generic_article = a.generic_article
-      LEFT JOIN apo p ON p.country = a.country AND p.generic_article = a.generic_article),
-c0 AS (SELECT *, LEAST(short_units, dc_stock) from_dc_units, LEAST(GREATEST(short_units - dc_stock, 0), surplus_units) from_store_units FROM b),
-c AS (SELECT *, FLOOR(LEAST(expand_potential, GREATEST(surplus_units + dc_stock - from_dc_units - from_store_units, 0))) expand_units FROM c0),
-d AS (SELECT *, LEAST(gap_units, from_dc_units + from_store_units + expand_units) fixable_units FROM c)
+      LEFT JOIN apo p ON p.country = a.country AND p.generic_article = a.generic_article
+      LEFT JOIN mg ON mg.country = a.country AND mg.generic_article = a.generic_article),
+c0 AS (SELECT *, LEAST(short_units, dc_stock) raw_dc_units, LEAST(GREATEST(short_units - dc_stock, 0), surplus_units) raw_store_units FROM b),
+c1 AS (SELECT *, FLOOR(LEAST(expand_potential, GREATEST(surplus_units + dc_stock - raw_dc_units - raw_store_units, 0))) raw_expand_units,
+         uplift_u - {MOVE_COST} net_move_u,                          -- one movement per unit: DC to store, or store to store
+         uplift_u - {MOVE_COST} / {EXPAND_HAIRCUT} net_expand_u      -- a new store is sent what it would sell at full pace and is expected to sell half
+       FROM c0),
+-- the test: an action keeps its units only when its net gain per unit is above zero (no price on record -> not tested)
+c AS (SELECT *, CASE WHEN COALESCE(net_move_u > 0, TRUE) THEN raw_dc_units ELSE 0 END from_dc_units,
+        CASE WHEN COALESCE(net_move_u > 0, TRUE) THEN raw_store_units ELSE 0 END from_store_units,
+        CASE WHEN COALESCE(net_expand_u > 0, TRUE) THEN raw_expand_units ELSE 0 END expand_units FROM c1),
+d0 AS (SELECT *, LEAST(gap_units, from_dc_units + from_store_units + expand_units) fixable_units,
+         from_dc_units * net_move_u gain_dc_aed, from_store_units * net_move_u gain_store_aed, expand_units * net_expand_u gain_expand_aed,
+         LEAST(leftover_units, from_dc_units + from_store_units + expand_units) recover_units FROM c),
+d AS (SELECT *, leftover_units * uplift_u margin_at_stake_aed,
+        (gain_dc_aed + gain_store_aed + gain_expand_aed) * recover_units / NULLIF(from_dc_units + from_store_units + expand_units, 0) margin_recoverable_aed,
+        -- markdown: a marked-down sale in a full-price store still beats the outlet down to this price
+        GREATEST(outlet_price_u - {OUTLET_LEGS} * {MOVE_COST}, 0) md_floor_price_u,
+        CASE WHEN price_u > 0 THEN ROUND(GREATEST(1 - GREATEST(outlet_price_u - {OUTLET_LEGS} * {MOVE_COST}, 0) / price_u, 0), 3) END md_max_discount,
+        GREATEST(leftover_units - recover_units, 0) md_units FROM d0)
 SELECT *,
   CASE WHEN status = 'Core or long life' THEN 'Replenish as a core line'
        WHEN status = 'Not launched' THEN CASE WHEN dc_stock > 0 THEN 'Allocate to stores' ELSE 'Nothing to steer' END
@@ -297,7 +389,8 @@ SELECT *,
        WHEN stage = 'Life over' THEN CASE WHEN store_stock > 0 THEN 'Send remaining to factory stores' WHEN dc_stock > 0 THEN 'Send DC stock to factory stores' ELSE 'Life over, nothing left in full-price stores' END
        WHEN stage = 'Launch' THEN CASE WHEN from_dc_units > 0 THEN 'Keep replenishing from the DC' ELSE 'Hold: first 3 weeks' END
        WHEN status IN ('Target met', 'On pace') THEN CASE WHEN from_dc_units > 0 THEN 'Keep replenishing from the DC' WHEN from_store_units > 0 THEN 'Top up selling stores from slow stores' ELSE 'On track, no action' END
-       WHEN gap_units > 0 AND fixable_units >= 0.5 * gap_units THEN CASE WHEN expand_units > from_dc_units + from_store_units THEN 'Widen distribution to more stores' WHEN from_dc_units >= from_store_units THEN 'Push DC stock to selling stores' ELSE 'Move from slow stores to selling stores' END
+       WHEN uplift_u <= 0 THEN 'Send to factory stores now: full price no longer beats the outlet'
+       WHEN gap_units > 0 AND fixable_units >= 0.5 * gap_units THEN CASE WHEN COALESCE(gain_expand_aed, expand_units) > COALESCE(gain_dc_aed + gain_store_aed, from_dc_units + from_store_units) THEN 'Widen distribution to more stores' WHEN COALESCE(gain_dc_aed, from_dc_units) >= COALESCE(gain_store_aed, from_store_units) THEN 'Push DC stock to selling stores' ELSE 'Move from slow stores to selling stores' END
        WHEN fixable_units > 0 THEN 'Move what sells, and flag for markdown'
        ELSE 'Flag for markdown: moving stock will not close the gap' END decision,
   CASE WHEN stage NOT IN ('Life over', 'Launch') AND status IN ('Behind', 'Slightly behind') AND fixable_units < 0.5 * gap_units AND weeks_live >= 4 THEN 1 ELSE 0 END markdown_flag,
@@ -307,9 +400,10 @@ FROM d""")
 
 if __name__ == "__main__":
     steps = sys.argv[1:] or ["country"]
-    if steps == ["all"]: steps = ["life", "curve", "country", "store", "decision"]
+    if steps == ["all"]: steps = ["life", "curve", "outlet", "country", "store", "decision"]
     if "life" in steps: build_life_st(); print("plc_life_sell_through built")       # first: the country build reads it
     if "curve" in steps: build_curve(); print("plc_reference_curve built")
+    if "outlet" in steps: build_outlet(); print("plc_outlet_value, plc_outlet_ratio built")
     if "country" in steps: build_country(); print("plc_article_country built, as of", AS_OF)
     if "store" in steps: build_store(); print("plc_article_store built")
     if "decision" in steps: build_decision(); print("plc_article_decision built")

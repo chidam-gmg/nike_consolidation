@@ -19,7 +19,9 @@ BEHIND = ["Behind", "Slightly behind"]
 NUM = ["weeks_live", "life_weeks", "weeks_left", "target", "st_now", "target_to_date", "projected_st", "sold", "delivered", "store_stock",
        "fol_stock", "dc_stock", "dc_stock_own", "dc_stock_hub", "rate_wk", "needed_wk", "gap_units", "fixable_units", "from_dc_units",
        "from_store_units", "expand_units", "surplus_units", "short_units", "idle_stores", "short_stores", "fp_stores", "carry_stores",
-       "fp_stores_country", "eng_dc_qty", "eng_move_qty", "eng_pullout_qty", "markdown_flag", "stores_with_stock"]
+       "fp_stores_country", "eng_dc_qty", "eng_move_qty", "eng_pullout_qty", "markdown_flag", "stores_with_stock",
+       "list_price_u", "price_u", "outlet_price_u", "uplift_u", "leftover_units", "margin_at_stake_aed", "margin_recoverable_aed",
+       "md_max_discount", "md_units"]
 COLS = ("country, generic_article, product_title, division, season, plc_desc, stage, status, decision, st_source, launch_date, as_of_date, "
         + ", ".join(NUM))
 
@@ -42,9 +44,10 @@ def _pct(x) -> str:
 @st.cache_data(show_spinner="Reading the sell-through scorecard…", ttl=600)
 def _summary() -> pd.DataFrame:
     df = dbio.run_sql(f"""SELECT country, stage, status, decision, COUNT(*) articles, SUM(store_stock) store_stock, SUM(gap_units) gap_units,
-                                 SUM(fixable_units) fixable_units, SUM(markdown_flag) markdown_flag, MAX(as_of_date) as_of_date
+                                 SUM(fixable_units) fixable_units, SUM(markdown_flag) markdown_flag, MAX(as_of_date) as_of_date,
+                                 SUM(margin_at_stake_aed) margin_at_stake_aed, SUM(margin_recoverable_aed) margin_recoverable_aed
                           FROM {dbio.FQ}.plc_article_decision GROUP BY 1, 2, 3, 4""")
-    for c in ("articles", "store_stock", "gap_units", "fixable_units", "markdown_flag"):
+    for c in ("articles", "store_stock", "gap_units", "fixable_units", "markdown_flag", "margin_at_stake_aed", "margin_recoverable_aed"):
         df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
     return df
 
@@ -85,16 +88,29 @@ def _why(r: pd.Series) -> str:
              f"{_pct(r['target'])} target.")
         levers = [f"{name} {_n(r[col])}" for name, col in (("from the DC", "from_dc_units"), ("from slow stores", "from_store_units"),
                                                           ("to new stores", "expand_units")) if (r[col] or 0) > 0]
+        rec = float(r["margin_recoverable_aed"] or 0) if pd.notna(r["margin_recoverable_aed"]) else 0
         if fix > 0:
             s += f" Moving stock recovers about {_n(fix)} ({', '.join(levers)})." if levers else f" Moving stock recovers about {_n(fix)}."
+            if rec > 0:
+                s += f" That is worth about AED {_n(rec)} more margin than leaving those units for the outlet."
         if fix < 0.5 * gap:
-            s += " The rest needs a price or marketing decision."
+            md = r["md_max_discount"]
+            if pd.notna(md) and pd.notna(r["outlet_price_u"]) and float(md) > 0:
+                s += (f" The rest needs a price decision: a markdown of up to {_pct(md)} still earns more than the outlet,"
+                      f" where a unit fetches about AED {_n(r['outlet_price_u'])}.")
+            else:
+                s += " The rest needs a price or marketing decision."
         return s
+    if d.startswith("Send to factory stores now"):
+        return (f"It sells for about AED {_n(r['price_u'])} a unit in full-price stores and about AED {_n(r['outlet_price_u'])} in the outlet,"
+                " so keeping it at full price no longer earns more.")
     if r["stage"] in IN_LIFE and r["status"] in ("On pace", "Target met"):
         return f"At {_n(r['rate_wk'], 1)} a week it ends at {_pct(r['projected_st'])}, against a target of {_pct(r['target'])}."
     if d.startswith("Send remaining") or d.startswith("Send DC stock"):
         return (f"Its life ended {_n(float(r['weeks_live'] or 0) - float(r['life_weeks'] or 0))} weeks ago with {_pct(r['st_now'])} sold. "
                 f"{_n(r['store_stock'])} units are still in full-price stores.")
+    if d.startswith("Hold: carries"):
+        return "Its life has ended, but it is listed again for the next season, so it is held for that instead of going to factory stores."
     if d.startswith("Hold"):
         return "It is in its first 3 weeks, so it is too early to judge."
     if d.startswith("Replenish as a core"):
@@ -226,12 +242,14 @@ def render(theme: str):
     live = s[s["stage"].isin(IN_LIFE)]
     n_live, n_beh = live["articles"].sum(), live[live["status"].isin(BEHIND)]["articles"].sum()
     gap, fix = live["gap_units"].sum(), live["fixable_units"].sum()
+    beh = live[live["status"].isin(BEHIND)]
+    stake, rec = beh["margin_at_stake_aed"].sum(), beh["margin_recoverable_aed"].sum()
     over = s[s["stage"] == "Life over"]["store_stock"].sum()
     if not find:
         st.markdown(f"""<div class="pl-head">{_n(n_beh)} of {_n(n_live)} articles in their life are behind the pace for their target.</div>
           <div class="bf-figs pl-3">
-            <div class="bf-fig need"><div class="l">Units short at today's pace</div><div class="v">{_n(gap)}</div><div class="s">across the articles behind</div></div>
-            <div class="bf-fig"><div class="l">Recoverable by moving stock</div><div class="v">{_n(fix)}</div><div class="s">{(fix / gap * 100 if gap else 0):,.0f}% of the shortfall</div></div>
+            <div class="bf-fig need"><div class="l">Units short at today's pace</div><div class="v">{_n(gap)}</div><div class="s">across the articles behind · AED {stake / 1e6:,.1f}M of margin at stake</div></div>
+            <div class="bf-fig"><div class="l">Recoverable by moving stock</div><div class="v">{_n(fix)}</div><div class="s">{(fix / gap * 100 if gap else 0):,.0f}% of the shortfall · AED {rec / 1e6:,.1f}M of margin</div></div>
             <div class="bf-fig"><div class="l">Past its life, still full price</div><div class="v">{_n(over)}</div><div class="s">units to go to factory stores</div></div>
           </div>""", unsafe_allow_html=True)
 
