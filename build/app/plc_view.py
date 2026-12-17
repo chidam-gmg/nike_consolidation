@@ -23,7 +23,7 @@ NUM = ["weeks_live", "life_weeks", "weeks_left", "target", "st_now", "target_to_
        "fp_stores_country", "eng_dc_qty", "eng_move_qty", "eng_pullout_qty", "markdown_flag", "stores_with_stock",
        "list_price_u", "price_u", "outlet_price_u", "uplift_u", "leftover_units", "margin_at_stake_aed", "margin_recoverable_aed",
        "md_max_discount", "md_units", "pace_index", "pace_needed", "md_now", "md_step", "md_new_price_u", "md_lift", "md_extra_units",
-       "md_gain_aed", "md_projected_st", "md_best_gain_aed"]
+       "md_gain_aed", "md_projected_st", "md_best_gain_aed", "md_total_pct"]
 COLS = ("country, generic_article, product_title, division, business_category, ah2, season, plc_desc, stage, status, decision, st_source, "
         "launch_date, life_end_date, next_season_intro, as_of_date, next_point, next_point_date, lever_move, lever_expand, lever_markdown, "
         "md_reco, md_basis, "
@@ -135,9 +135,11 @@ def _markdown(r: pd.Series) -> str:
     reco = r.get("md_reco")
     if not isinstance(reco, str):
         return ""
-    if reco.startswith("Mark down") and pd.notna(r.get("md_step")):
-        s = (f" A markdown of {int(r['md_step'])} points pays: about {_n(r['md_extra_units'])} more units at AED {_n(r['md_new_price_u'])},"
-             f" worth about AED {_n(r['md_gain_aed'])} more margin, ending at {_pct(r['md_projected_st'])}.")
+    if reco.startswith("Mark down") and pd.notna(r.get("md_total_pct")):
+        now = float(r["md_now"]) if pd.notna(r.get("md_now")) else 0.0
+        today = f" (it sells at {now:.0f}% off today)" if now >= 1 else ""
+        s = (f" A markdown to {int(r['md_total_pct'])}% off the original price{today} pays: about {_n(r['md_extra_units'])} more units at"
+             f" AED {_n(r['md_new_price_u'])}, worth about AED {_n(r['md_gain_aed'])} more margin, ending at {_pct(r['md_projected_st'])}.")
         if pd.notna(r["md_projected_st"]) and pd.notna(r["target"]) and float(r["md_projected_st"]) < float(r["target"]):
             s += " It still ends short of the target."
         return s
@@ -643,7 +645,7 @@ def render(theme: str):
     wk = [(f"{max(int(a) + 1, 1)} of {int(b)}" if pd.notna(a) and pd.notna(b) and a <= b else ("" if pd.isna(a) or pd.isna(b) else f"+{a - b:.0f}"))
           for a, b in zip(v["weeks_live"], v["life_weeks"])]
     nxt = [("" if not isinstance(p, str) else f"{p} · {_day(d)}") for p, d in zip(v["next_point"], v["next_point_date"])]
-    mdc = [(f"{int(s_)} points" if pd.notna(s_) else ("none pays" if rr == "No markdown pays" else "")) for s_, rr in zip(v["md_step"], v["md_reco"])]
+    mdc = [(f"{int(s_)}% off" if pd.notna(s_) else ("none pays" if rr == "No markdown pays" else "")) for s_, rr in zip(v["md_total_pct"], v["md_reco"])]
     show = pd.DataFrame({"Article": v["generic_article"], "Name": v["product_title"], "Stage": v["stage"], "Week": wk,
                          "Sold %": (v["st_now"].clip(upper=9.99) * 100).round(0), "Expected %": (v["target_to_date"] * 100).round(0),
                          "Heading for %": (v["projected_st"].clip(upper=9.99) * 100).round(0), "Margin at stake": v["margin_at_stake_aed"].round(0),

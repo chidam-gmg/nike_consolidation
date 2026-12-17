@@ -605,7 +605,8 @@ SELECT dp.*,
   CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN 1 ELSE 0 END markdown_flag,      -- a markdown is recommended (A-24)
   '{run}' engine_run_id,
   ROUND(mb.md_now, 1) md_now, mb.basis md_basis,
-  CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN mb.step END md_step,
+  CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN mb.step END md_step,                                 -- the further cut, in % of the original price
+  CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN CAST(ROUND(mb.md_now + mb.step) AS INT) END md_total_pct,   -- the markdown to set: total % off the original price
   CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN ROUND(dp.price_u * mb.r, 2) END md_new_price_u,
   CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN ROUND(mb.lift_d, 3) END md_lift,
   CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN ROUND(mb.n1 - mb.n0) END md_extra_units,
@@ -616,7 +617,7 @@ SELECT dp.*,
        WHEN dp.status IN ('On pace', 'Target met') THEN 'Not needed'
        WHEN dp.status NOT IN ('Behind', 'Slightly behind') THEN NULL
        WHEN dp.stage = 'Launch' OR dp.weeks_live < {MARKDOWN_FROM_WEEK} THEN 'Too early'
-       WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN CONCAT('Mark down ', CAST(mb.step AS STRING), ' points')
+       WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN CONCAT('Mark down to ', CAST(CAST(ROUND(mb.md_now + mb.step) AS INT) AS STRING), '% off')
        WHEN mb.generic_article IS NOT NULL THEN 'No markdown pays'
        ELSE 'Cannot be judged' END md_reco
 FROM dp LEFT JOIN mb ON mb.country = dp.country AND mb.generic_article = dp.generic_article""")
