@@ -36,6 +36,10 @@ PR_CURRENCIES = "'AED', 'SAR', 'QAR'"   # countries whose markdown % is reliable
 PR_MD_CAP, PR_MIN_UNITS, PR_MIN_STEPS = 80, 8, 30   # a sale above this markdown is treated as a data error; units in the 4 weeks before; steps a cell needs
 PR_MIN_COVER = 8                        # weeks of store stock at the step for it to count in the summary
 PR_MAX_STALE_DAYS = 10                  # the markdown history may lag this many days; older than that, keep the last measurement
+PR_MIN_CAT_STEPS = 120                  # steps a business category needs for its own factor
+# Recommended markdown depth (A-24)
+MD_MAX_TOTAL = 70                       # a recommended step never takes the total markdown above this
+MD_MIN_GAIN_AED = 250                   # a markdown is recommended only when it earns at least this much more margin for the article and country
 DEFAULT_LIFE_WEEKS, DEFAULT_TARGET, DECAY = 13, 0.75, 0.85
 EXPAND_HAIRCUT = 0.5      # a store new to an article is assumed to sell it at half the pace of the stores that carry it (assumption)                    # business 16 Dec: missing life = 3 months, 75%
 
@@ -383,6 +387,21 @@ SELECT k.country, k.division, k.depth, SUM(CASE WHEN e.stocked THEN 1 ELSE 0 END
        COUNT(*) steps_any_cover, ROUND(SUM(e.units_after) / SUM(e.units_before * e.control_ratio), 3) lift_any_cover, DATE'{AS_OF}' as_of_date
 FROM k JOIN e ON e.division = k.division AND (k.country = 'ALL' OR e.country = k.country) AND (k.depth = 'Any' OR e.depth = k.depth)
 GROUP BY 1, 2, 3 HAVING SUM(CASE WHEN e.stocked THEN 1 ELSE 0 END) >= {PR_MIN_STEPS}""")
+    # per business category: how its response compares with what its division, country and depth would predict
+    # (so a category that is mostly marked down in a high-response country is not counted twice); applied to the part of the lift above 1
+    q(f"""CREATE OR REPLACE TABLE {S}.plc_price_category AS
+WITH e AS (SELECT e.*, COALESCE(rc.lift, ra.lift) cell_lift
+           FROM (SELECT *, CASE WHEN md_step < 20 THEN '10-20' WHEN md_step < 30 THEN '20-30' WHEN md_step < 40 THEN '30-40' ELSE '40+' END depth
+                 FROM {S}.plc_price_events WHERE cover_weeks >= {PR_MIN_COVER}) e
+           LEFT JOIN {S}.plc_price_response rc ON rc.country = e.country AND rc.division = e.division AND rc.depth = e.depth
+           LEFT JOIN {S}.plc_price_response ra ON ra.country = 'ALL' AND ra.division = e.division AND ra.depth = e.depth)
+SELECT division, business_category, COUNT(*) steps, ROUND(SUM(units_after) / SUM(units_before * control_ratio), 3) lift,
+       ROUND(SUM(units_before * control_ratio * cell_lift) / SUM(units_before * control_ratio), 3) expected_lift,
+       ROUND(LEAST(GREATEST((SUM(units_after) / SUM(units_before * control_ratio) - 1)
+                            / NULLIF(SUM(units_before * control_ratio * cell_lift) / SUM(units_before * control_ratio) - 1, 0), 0.5), 1.6), 3) factor,
+       DATE'{AS_OF}' as_of_date
+FROM e WHERE business_category IS NOT NULL AND cell_lift IS NOT NULL GROUP BY 1, 2 HAVING COUNT(*) >= {PR_MIN_CAT_STEPS}""")
+    return True
 
 
 def build_weekly():
@@ -537,8 +556,36 @@ dp AS (SELECT *,
              WHEN weeks_left >= {EXPAND_LEAD + EXPAND_MIN_SELL} THEN date_sub(life_end_date, {(EXPAND_LEAD + EXPAND_MIN_SELL) * 7})
              WHEN weeks_left >= {MOVE_LEAD + MOVE_MIN_SELL} THEN date_sub(life_end_date, {(MOVE_LEAD + MOVE_MIN_SELL) * 7})
              ELSE life_end_date END next_point_date
-      FROM d)
-SELECT *,
+      FROM d),
+-- Recommended markdown depth (A-24). For an article that is behind, each depth is tried: the units it would sell in the rest
+-- of its life at today's price (n0) become n0 x the measured lift, at the lower price; what is left still goes to the
+-- outlet. gain = that margin less the margin without a markdown. The depth with the largest gain is recommended when
+-- the gain is worth having; otherwise no markdown pays.
+mdn AS (SELECT CASE m.Local_Currency WHEN 'AED' THEN 'AE' WHEN 'SAR' THEN 'SA' WHEN 'QAR' THEN 'QA' END country, m.Article_Code generic_article,
+               SUM(CASE WHEN m.final_md_perc BETWEEN 0 AND {PR_MD_CAP} THEN m.final_md_perc * m.Net_Sold_Qty END)
+                 / NULLIF(SUM(CASE WHEN m.final_md_perc BETWEEN 0 AND {PR_MD_CAP} THEN m.Net_Sold_Qty END), 0) md_now      -- markdown it sells at today
+        FROM {MDT} m JOIN {S}.cfg_store_tier t ON t.store_code = m.Site_Code AND CAST(t.tier AS INT) IN (1, 2)
+        WHERE m.BU = 'NIKE' AND m.Channel = 'RTL' AND m.Local_Currency IN ({PR_CURRENCIES}) AND m.Net_Sold_Qty > 0
+          AND m.Sale_Date > date_sub(DATE'{AS_OF}', 14) AND m.Sale_Date <= DATE'{AS_OF}' GROUP BY 1, 2),
+opt AS (SELECT * FROM VALUES (15, '10-20'), (25, '20-30'), (35, '30-40'), (45, '40+') AS t(step, depth)),
+mx AS (SELECT dp.country, dp.generic_article, o.step, COALESCE(mn.md_now, 0) md_now,
+              1 + (COALESCE(rc.lift, ra.lift) - 1) * COALESCE(pc.factor, 1) lift_d,
+              CASE WHEN rc.lift IS NOT NULL THEN 'Measured in this country' WHEN ra.lift IS NOT NULL THEN 'Measured in UAE, KSA and Qatar together' END basis,
+              (100 - COALESCE(mn.md_now, 0) - o.step) / (100 - COALESCE(mn.md_now, 0)) r,
+              LEAST(dp.proj_units, dp.available) n0, dp.available, dp.price_u, dp.md_floor_price_u
+       FROM dp CROSS JOIN opt o
+       LEFT JOIN mdn mn ON mn.country = dp.country AND mn.generic_article = dp.generic_article
+       LEFT JOIN {S}.plc_price_response rc ON rc.country = dp.country AND rc.depth = o.depth AND rc.division = CASE WHEN dp.division = 'EQUIPMENT' THEN 'ACCESSORIES' ELSE dp.division END
+       LEFT JOIN {S}.plc_price_response ra ON ra.country = 'ALL' AND ra.depth = o.depth AND ra.division = CASE WHEN dp.division = 'EQUIPMENT' THEN 'ACCESSORIES' ELSE dp.division END
+       LEFT JOIN {S}.plc_price_category pc ON pc.business_category = dp.business_category AND pc.division = CASE WHEN dp.division = 'EQUIPMENT' THEN 'ACCESSORIES' ELSE dp.division END
+       WHERE dp.stage IN ('Early life', 'Mid life', 'Late life') AND dp.weeks_live >= {MARKDOWN_FROM_WEEK} AND dp.status IN ('Behind', 'Slightly behind')
+         AND dp.price_u > 0 AND dp.md_floor_price_u IS NOT NULL AND COALESCE(mn.md_now, 0) + o.step <= {MD_MAX_TOTAL}),
+my AS (SELECT *, LEAST(n0 * lift_d, available) n1,
+              LEAST(n0 * lift_d, available) * (price_u * r - md_floor_price_u) - n0 * (price_u - md_floor_price_u) gain
+       FROM mx WHERE lift_d IS NOT NULL AND n0 > 0),
+mb AS (SELECT country, generic_article, MAX_BY(step, gain) step, MAX(gain) gain, MAX_BY(lift_d, gain) lift_d, MAX_BY(r, gain) r, MAX_BY(n1, gain) n1,
+              MAX(n0) n0, MAX(md_now) md_now, MAX(basis) basis FROM my GROUP BY 1, 2)
+SELECT dp.*,
   CASE WHEN status = 'Core or long life' THEN 'Replenish as a core line'
        WHEN status = 'Not launched' THEN CASE WHEN dc_stock > 0 THEN 'Allocate to stores' ELSE 'Nothing to steer' END
        WHEN status = 'No reading' THEN 'No sell-through reading'
@@ -547,18 +594,38 @@ SELECT *,
        WHEN stage = 'Launch' THEN CASE WHEN from_dc_units > 0 THEN 'Keep replenishing from the DC' ELSE 'Hold: first 3 weeks' END
        WHEN status IN ('Target met', 'On pace') THEN CASE WHEN from_dc_units > 0 THEN 'Keep replenishing from the DC' WHEN from_store_units > 0 THEN 'Top up selling stores from slow stores' ELSE 'On track, no action' END
        WHEN uplift_u <= 0 THEN 'Send to factory stores now: full price no longer beats the outlet'
-       WHEN move_open = 0 AND status IN ('Behind', 'Slightly behind') THEN 'Mark down now: too late for moving stock to help'
+       WHEN move_open = 0 AND status IN ('Behind', 'Slightly behind') THEN CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN 'Mark down now: too late for moving stock to help'
+            ELSE 'Too late to move stock and no markdown pays: plan the exit to factory stores' END
        WHEN gap_units > 0 AND fixable_units >= 0.5 * gap_units THEN CASE WHEN COALESCE(gain_expand_aed, expand_units) > COALESCE(gain_dc_aed + gain_store_aed, from_dc_units + from_store_units) THEN 'Widen distribution to more stores' WHEN COALESCE(gain_dc_aed, from_dc_units) >= COALESCE(gain_store_aed, from_store_units) THEN 'Push DC stock to selling stores' ELSE 'Move from slow stores to selling stores' END
-       WHEN fixable_units > 0 THEN 'Move what sells, and flag for markdown'
-       ELSE 'Flag for markdown: moving stock will not close the gap' END decision,
-  CASE WHEN stage NOT IN ('Life over', 'Launch') AND status IN ('Behind', 'Slightly behind') AND fixable_units < 0.5 * gap_units AND weeks_live >= {MARKDOWN_FROM_WEEK} THEN 1 ELSE 0 END markdown_flag,
-  '{run}' engine_run_id
-FROM dp""")
+       WHEN fixable_units > 0 THEN CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN 'Move what sells, and mark down' ELSE 'Move what sells: no markdown pays for the rest' END
+       WHEN weeks_live < {MARKDOWN_FROM_WEEK} THEN 'Wait for the week {MARKDOWN_FROM_WEEK} read before a price decision'
+       WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN 'Mark down: moving stock will not close the gap'
+       WHEN mb.generic_article IS NULL THEN 'No sales to judge a markdown on: review where it is placed'
+       ELSE 'No lever closes the gap: plan the exit to factory stores' END decision,
+  CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN 1 ELSE 0 END markdown_flag,      -- a markdown is recommended (A-24)
+  '{run}' engine_run_id,
+  ROUND(mb.md_now, 1) md_now, mb.basis md_basis,
+  CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN mb.step END md_step,
+  CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN ROUND(dp.price_u * mb.r, 2) END md_new_price_u,
+  CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN ROUND(mb.lift_d, 3) END md_lift,
+  CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN ROUND(mb.n1 - mb.n0) END md_extra_units,
+  CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN ROUND(mb.gain) END md_gain_aed,
+  CASE WHEN mb.gain >= {MD_MIN_GAIN_AED} AND dp.delivered > 0 THEN ROUND((dp.sold + mb.n1) / dp.delivered, 4) END md_projected_st,
+  ROUND(mb.gain) md_best_gain_aed,          -- the best any depth does, also when it is a loss
+  CASE WHEN dp.stage NOT IN ('Launch', 'Early life', 'Mid life', 'Late life') THEN NULL
+       WHEN dp.status IN ('On pace', 'Target met') THEN 'Not needed'
+       WHEN dp.status NOT IN ('Behind', 'Slightly behind') THEN NULL
+       WHEN dp.stage = 'Launch' OR dp.weeks_live < {MARKDOWN_FROM_WEEK} THEN 'Too early'
+       WHEN mb.gain >= {MD_MIN_GAIN_AED} THEN CONCAT('Mark down ', CAST(mb.step AS STRING), ' points')
+       WHEN mb.generic_article IS NOT NULL THEN 'No markdown pays'
+       ELSE 'Cannot be judged' END md_reco
+FROM dp LEFT JOIN mb ON mb.country = dp.country AND mb.generic_article = dp.generic_article""")
 
 # COMMAND ----------
-build_life_st(); build_curve(); build_outlet(); build_country(); build_store(); build_decision(); build_weekly()   # life, curve and outlet value first: the later builds read them
+build_life_st(); build_curve(); build_outlet()          # life, curve and outlet value first: the later builds read them
 try:
     build_price_response()      # price response from the markdown history (another team's daily table; results kept in our own schema)
-except Exception as e:          # never let that source stop the scorecard
+except Exception as e:          # never let that source stop the scorecard: the decisions then use the last measurement
     print('price response not rebuilt:', str(e)[:300])
+build_country(); build_store(); build_decision(); build_weekly()
 print('plc tables built, as of', AS_OF)

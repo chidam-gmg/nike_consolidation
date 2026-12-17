@@ -434,11 +434,13 @@ share is biased low. Structural finding (thin country DCs, UAE=85% of DC stock) 
 
 The margin test (rulebook A-21) is live in the scorecard. Open points, in the order they matter:
 
-- **Price response: measured 18 Dec (rulebook A-23), not yet used.** `plc_price_response` holds the lift per division,
-  country and markdown depth. Next: use it to recommend a depth, the smallest markdown that pays against the outlet, and
-  say so plainly when no markdown can close the gap. Open on the measurement itself: it is a 4-week effect; Kuwait,
-  Bahrain, Oman and Egypt have no reliable markdown % in the source; and it depends on `retail_markdown_table`, which
-  another team's daily job builds in a `dev_test` schema with no agreed owner or service level.
+- **Price response and recommended depth: built 18 Dec (rulebook A-23, A-24).** Open on the measurement: it is a 4-week
+  effect applied to the rest of the life; Kuwait, Bahrain, Oman and Egypt have no reliable markdown % in the source and
+  borrow the UAE, KSA and Qatar figure; and it depends on `retail_markdown_table`, which another team's daily job builds
+  in a `dev_test` schema with no agreed owner or service level.
+- **Sale periods (events).** A markdown taken while much of the range is on sale lifts more: in the UAE, for a 20–30 point
+  step, apparel 1.38 against 1.10 and footwear 1.72 against 1.57. Not used yet, because it needs a forward calendar to say
+  when the next sale period is. The trade and promotion calendars business shared on 16 Dec are not in the project folder.
 - **Business markdown rules.** The pricing team's matrix (planned markdown by age and sell-through), its guardrails
   (maximum markdown on original price, minimum gross profit, ministry limits) and price points sit in the
   `price_automation` catalog, which we cannot read. Needed before a recommended price can be one business may set.

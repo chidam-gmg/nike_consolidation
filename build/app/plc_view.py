@@ -22,9 +22,11 @@ NUM = ["weeks_live", "life_weeks", "weeks_left", "target", "st_now", "target_to_
        "from_store_units", "expand_units", "surplus_units", "short_units", "idle_stores", "short_stores", "fp_stores", "carry_stores",
        "fp_stores_country", "eng_dc_qty", "eng_move_qty", "eng_pullout_qty", "markdown_flag", "stores_with_stock",
        "list_price_u", "price_u", "outlet_price_u", "uplift_u", "leftover_units", "margin_at_stake_aed", "margin_recoverable_aed",
-       "md_max_discount", "md_units", "pace_index", "pace_needed"]
+       "md_max_discount", "md_units", "pace_index", "pace_needed", "md_now", "md_step", "md_new_price_u", "md_lift", "md_extra_units",
+       "md_gain_aed", "md_projected_st", "md_best_gain_aed"]
 COLS = ("country, generic_article, product_title, division, business_category, ah2, season, plc_desc, stage, status, decision, st_source, "
         "launch_date, life_end_date, next_season_intro, as_of_date, next_point, next_point_date, lever_move, lever_expand, lever_markdown, "
+        "md_reco, md_basis, "
         + ", ".join(NUM))
 
 
@@ -128,6 +130,25 @@ def _next(r: pd.Series) -> str:
     return f"Next: {str(r['next_point']).lower()}{when}{tail}"
 
 
+def _markdown(r: pd.Series) -> str:
+    """What the measured price response says about a markdown for this article."""
+    reco = r.get("md_reco")
+    if not isinstance(reco, str):
+        return ""
+    if reco.startswith("Mark down") and pd.notna(r.get("md_step")):
+        s = (f" A markdown of {int(r['md_step'])} points pays: about {_n(r['md_extra_units'])} more units at AED {_n(r['md_new_price_u'])},"
+             f" worth about AED {_n(r['md_gain_aed'])} more margin, ending at {_pct(r['md_projected_st'])}.")
+        if pd.notna(r["md_projected_st"]) and pd.notna(r["target"]) and float(r["md_projected_st"]) < float(r["target"]):
+            s += " It still ends short of the target."
+        return s
+    if reco == "No markdown pays":
+        return (" No markdown depth pays: at the response measured for this kind of article, the discount given on units that would"
+                " sell anyway costs more than the extra units earn. What is left is for the factory stores.")
+    if reco == "Cannot be judged":
+        return " It has no sales to judge a markdown on."
+    return ""
+
+
 def _why(r: pd.Series) -> str:
     """Two sentences at most: where it is heading, and what moving stock can do."""
     d, gap, fix = r["decision"], float(r["gap_units"] or 0), float(r["fixable_units"] or 0)
@@ -138,13 +159,8 @@ def _why(r: pd.Series) -> str:
         if pd.notna(need) and float(need) > 1.05:
             s += (" It would have to sell more than 20 times faster to reach it." if float(need) > 20
                   else f" It would have to sell {float(need):,.1f} times faster to reach it.")
-        if d.startswith("Mark down now"):
-            md = r["md_max_discount"]
-            s += " Fewer than 3 weeks of its life are left, so stock moved now would not sell in time."
-            if pd.notna(md) and pd.notna(r["outlet_price_u"]) and float(md) > 0:
-                s += (f" A markdown of up to {_pct(md)} still earns more than the outlet, where a unit fetches about"
-                      f" AED {_n(r['outlet_price_u'])}.")
-            return s
+        if d.startswith("Mark down now") or d.startswith("Too late to move stock"):
+            return s + " Fewer than 3 weeks of its life are left, so stock moved now would not sell in time." + _markdown(r)
         levers = [f"{name} {_n(r[col])}" for name, col in (("from the DC", "from_dc_units"), ("from slow stores", "from_store_units"),
                                                           ("to new stores", "expand_units")) if (r[col] or 0) > 0]
         rec = float(r["margin_recoverable_aed"] or 0) if pd.notna(r["margin_recoverable_aed"]) else 0
@@ -153,12 +169,7 @@ def _why(r: pd.Series) -> str:
             if rec > 0:
                 s += f" That is worth about AED {_n(rec)} more margin than leaving those units for the outlet."
         if fix < 0.5 * gap:
-            md = r["md_max_discount"]
-            if pd.notna(md) and pd.notna(r["outlet_price_u"]) and float(md) > 0:
-                s += (f" The rest needs a price decision: a markdown of up to {_pct(md)} still earns more than the outlet,"
-                      f" where a unit fetches about AED {_n(r['outlet_price_u'])}.")
-            else:
-                s += " The rest needs a price or marketing decision."
+            s += _markdown(r) or " The rest needs a price or marketing decision."
         return s
     if d.startswith("Send to factory stores now"):
         return (f"It sells for about AED {_n(r['price_u'])} a unit in full-price stores and about AED {_n(r['outlet_price_u'])} in the outlet,"
@@ -610,13 +621,14 @@ def render(theme: str):
     beh = live[live["status"].isin(BEHIND)]
     soon = live[(pd.to_datetime(live["next_point_date"], errors="coerce") <= pd.to_datetime(live["as_of_date"], errors="coerce") + pd.Timedelta(days=7))
                 & (live["next_point"] != "Next season starts")]
-    stake, rec, md = beh["margin_at_stake_aed"].sum(), beh["margin_recoverable_aed"].sum(), beh["md_units"].sum()
+    stake, rec = beh["margin_at_stake_aed"].sum(), beh["margin_recoverable_aed"].sum()
+    pays, none = beh[beh["md_step"].notna()], beh[beh["md_reco"] == "No markdown pays"]
     where = names.get(store_id, "") if store_id else COUNTRY[country]
     st.markdown(f"""<div class="pl-head">{_n(len(beh))} of {_n(len(live))} articles in their life are behind the pace for their target{' · ' + html.escape(where) if where else ''}.</div>
       <div class="bf-figs pl-4">
         <div class="bf-fig need"><div class="l">Margin at stake</div><div class="v">AED {_n(stake)}</div><div class="s">if what is left of them ends at the outlet</div></div>
         <div class="bf-fig"><div class="l">Recoverable by moving stock</div><div class="v">AED {_n(rec)}</div><div class="s">{_n(beh['fixable_units'].sum())} units to stores that sell them</div></div>
-        <div class="bf-fig"><div class="l">Needs a price decision</div><div class="v">{_n(md)}</div><div class="s">units that moving stock will not sell</div></div>
+        <div class="bf-fig"><div class="l">Markdown that pays</div><div class="v">AED {_n(pays['md_gain_aed'].sum())}</div><div class="s">{_n(len(pays))} articles · none pays for {_n(len(none))} others</div></div>
         <div class="bf-fig"><div class="l">Decision due in 7 days</div><div class="v">{_n(len(soon))}</div><div class="s">articles: first reads, last days to move or widen</div></div>
       </div>
       <div class="pl-h2">Where the articles are in their life</div>{_stage_strip(scope, t)}""", unsafe_allow_html=True)
@@ -631,10 +643,11 @@ def render(theme: str):
     wk = [(f"{max(int(a) + 1, 1)} of {int(b)}" if pd.notna(a) and pd.notna(b) and a <= b else ("" if pd.isna(a) or pd.isna(b) else f"+{a - b:.0f}"))
           for a, b in zip(v["weeks_live"], v["life_weeks"])]
     nxt = [("" if not isinstance(p, str) else f"{p} · {_day(d)}") for p, d in zip(v["next_point"], v["next_point_date"])]
+    mdc = [(f"{int(s_)} points" if pd.notna(s_) else ("none pays" if rr == "No markdown pays" else "")) for s_, rr in zip(v["md_step"], v["md_reco"])]
     show = pd.DataFrame({"Article": v["generic_article"], "Name": v["product_title"], "Stage": v["stage"], "Week": wk,
                          "Sold %": (v["st_now"].clip(upper=9.99) * 100).round(0), "Expected %": (v["target_to_date"] * 100).round(0),
                          "Heading for %": (v["projected_st"].clip(upper=9.99) * 100).round(0), "Margin at stake": v["margin_at_stake_aed"].round(0),
-                         "Next decision": nxt, "Decision": v["decision"]})
+                         "Markdown": mdc, "Next decision": nxt, "Decision": v["decision"]})
     st.markdown(f'<div class="pl-h2">Articles · {len(v):,} shown, largest margin at stake first · stock as of {scope["as_of_date"].max()} · select a row to open its life</div>',
                 unsafe_allow_html=True)
     ev = st.dataframe(show, hide_index=True, width="stretch", height=330, on_select="rerun", selection_mode="single-row", key="plc_tbl",
