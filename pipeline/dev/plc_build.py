@@ -13,6 +13,9 @@ PLC  = "project_mang_analytics.dev_test.article_sell_through_target"          # 
 PM   = "prod_mena.gold.mena_sports_product_master_view"
 GRN  = "prod_mena.gold.sports_store_and_warehouse_grn_dates"
 SALE = "sap_gmg_datalake.silver.fct_sap_sales_detail_v"
+AGG  = "project_mang_analytics.dev_test.article_aggregated_data"               # sell-through pipeline base: article x date x site x BU x region (read only)
+SPLIT = "project_mang_analytics.dev_test.WareHouse_SOH_Split_All_BU_Region"    # monthly split of shared warehouse stock by BU (read only)
+WH_BU, OUTLET_BU, OUTLET_FEEDER_BU = "COMMON_WH", "FOL_RTL", "NIKE_RTL"        # outlet receipts are charged to the Nike stores BU for now
 DEFAULT_LIFE_WEEKS, DEFAULT_TARGET, DECAY = 13, 0.75, 0.85
 EXPAND_HAIRCUT = 0.5      # a store new to an article is assumed to sell it at half the pace of the stores that carry it (assumption)                    # business 16 Dec: missing life = 3 months, 75%
 
@@ -107,6 +110,75 @@ SELECT *,
   DATE'{AS_OF}' as_of_date, current_timestamp() built_at
 FROM e""")
 
+def build_life_st():
+    """Sell-through per life, per article x BU x country (rulebook A-19). A separate table: the sell-through e-mail's own
+    tables and job are only READ here, never changed.
+        life sell-through = sold in the life / (sold in the life + on hand now + sent to the outlet in the life)
+    'In the life' = since the article's launch date (01b article_age; a carry-over restarts each season). The base is what
+    the BU had available to sell: leftover at the start + everything that reached it since, whoever ordered it. Stock passed
+    to another full-price BU leaves the giver's base and joins the receiver's; stock that entered the outlet stays in the
+    giver's base. Shared warehouse stock is given to BUs by the latest monthly split's shares; where the split gives nobody a
+    share, by what each full-price BU sold and holds in the region."""
+    q(f"""CREATE OR REPLACE TABLE {S}.plc_life_sell_through AS
+WITH reg AS (SELECT * FROM VALUES ('UAE','AE'),('KSA','SA'),('QTR','QA'),('KWT','KW'),('OMN','OM'),('BAH','BH'),('EGY','EG') AS t(region, country)),
+a AS (SELECT generic_article, MAX(launch_date) launch_date, MAX(launch_season) launch_season, MAX(COALESCE(is_carry_over, FALSE)) is_carry_over,
+             MAX(retail_intro_next) next_season_intro, MAX(COALESCE(is_core, FALSE)) is_core
+      FROM {S}.article_age WHERE launch_date IS NOT NULL GROUP BY 1 HAVING MAX(launch_date) <= DATE'{AS_OF}'),
+sd AS (SELECT MAX(Date) stock_date FROM {AGG} WHERE Soh_Qty > 0),
+f AS (   -- per article x BU x region: sales since launch, stock now, stock on the launch date
+  SELECT x.Article_Code generic_article, x.Sell_Through_BU bu, x.Sell_Through_Region region,
+         SUM(x.Net_Sold_Qty) sold_life,
+         SUM(x.Net_Sales_Value_without_VAT_AED) net_sales_life_aed, SUM(x.Margin_Value_AED) margin_life_aed,
+         -- a site showing negative stock for the article counts as 0 (the feed carries negatives, e.g. Al Khuwair 3213)
+         SUM(CASE WHEN x.Date = sd.stock_date THEN GREATEST(x.Soh_Qty, 0) ELSE 0 END) stock_now,
+         SUM(CASE WHEN x.Date = sd.stock_date THEN GREATEST(x.Intransit_Qty, 0) ELSE 0 END) in_transit_now,
+         SUM(CASE WHEN x.Date = CAST(a.launch_date AS STRING) THEN GREATEST(x.Soh_Qty, 0) + GREATEST(x.Intransit_Qty, 0) ELSE 0 END) stock_at_launch
+  FROM {AGG} x JOIN a ON a.generic_article = x.Article_Code CROSS JOIN sd
+  WHERE x.Date >= CAST(a.launch_date AS STRING) AND x.Date <= sd.stock_date
+  GROUP BY 1, 2, 3),
+wh AS (SELECT generic_article, region, SUM(stock_now + in_transit_now) wh_now FROM f WHERE bu = '{WH_BU}' GROUP BY 1, 2),
+fs AS (SELECT * FROM f WHERE bu RLIKE '(_RTL|_ECOM|_WSL)$'),
+sp AS (   -- BU shares of the shared warehouse, latest monthly split; a negative share counts as 0
+  SELECT Article_Code generic_article, Sell_Through_Region region, Sell_Through_BU bu, GREATEST(COALESCE(Final_Share, 0), 0) sh
+  FROM {SPLIT} WHERE Start_Date = (SELECT MAX(Start_Date) FROM {SPLIT} WHERE Start_Date <= DATE'{AS_OF}')
+    AND Sell_Through_BU RLIKE '(_RTL|_ECOM|_WSL)$' AND Article_Code IN (SELECT generic_article FROM a)),
+k AS (   -- every BU that sold or holds the article in the region, plus BUs whose only stock is their warehouse share
+  SELECT generic_article, region, bu FROM fs
+  UNION SELECT s.generic_article, s.region, s.bu FROM sp s JOIN wh w ON w.generic_article = s.generic_article AND w.region = s.region
+        WHERE s.sh > 0 AND w.wh_now > 0),
+ol AS (   -- net units that entered the outlet's stores in the life: outlet sales + outlet stock now - outlet stock at launch
+  SELECT generic_article, region, GREATEST(SUM(sold_life + stock_now + in_transit_now - stock_at_launch), 0) outlet_in_life
+  FROM f WHERE bu = '{OUTLET_BU}' GROUP BY 1, 2),
+b0 AS (SELECT k.generic_article, k.region, k.bu, COALESCE(f.sold_life, 0) sold_life, COALESCE(f.net_sales_life_aed, 0) net_sales_life_aed,
+              COALESCE(f.margin_life_aed, 0) margin_life_aed, COALESCE(f.stock_now, 0) stock_now, COALESCE(f.in_transit_now, 0) in_transit_now,
+              COALESCE(w.wh_now, 0) wh_now, COALESCE(sp.sh, 0) sh,
+              -- fallback weight where the split gives nobody a share: what each full-price BU sold and holds in the region
+              CASE WHEN k.bu <> '{OUTLET_BU}' AND k.bu NOT LIKE 'PROMO%' THEN GREATEST(COALESCE(f.sold_life, 0), 0) + COALESCE(f.stock_now, 0) + COALESCE(f.in_transit_now, 0) ELSE 0 END act
+       FROM k LEFT JOIN fs f ON f.generic_article = k.generic_article AND f.region = k.region AND f.bu = k.bu
+       LEFT JOIN wh w ON w.generic_article = k.generic_article AND w.region = k.region
+       LEFT JOIN sp ON sp.generic_article = k.generic_article AND sp.region = k.region AND sp.bu = k.bu),
+b1 AS (SELECT b0.*, SUM(sh) OVER (PARTITION BY generic_article, region) sh_tot, SUM(act) OVER (PARTITION BY generic_article, region) act_tot FROM b0),
+b AS (SELECT b1.*, CASE WHEN wh_now <= 0 THEN NULL WHEN sh_tot > 0 THEN 'Monthly split' WHEN act_tot > 0 THEN 'Sales and stock' END wh_share_basis,
+             wh_now * CASE WHEN sh_tot > 0 THEN sh / sh_tot WHEN act_tot > 0 THEN act / act_tot ELSE 0 END wh_share_now,
+             CASE WHEN b1.bu = '{OUTLET_FEEDER_BU}' THEN COALESCE(ol.outlet_in_life, 0) ELSE 0 END outlet_in_life
+      FROM b1 LEFT JOIN ol ON ol.generic_article = b1.generic_article AND ol.region = b1.region),
+c AS (SELECT b.*, stock_now + in_transit_now + wh_share_now on_hand_now,
+             sold_life + stock_now + in_transit_now + wh_share_now + outlet_in_life base_units FROM b)
+SELECT r.country, c.region, c.generic_article, c.bu,
+       CASE WHEN c.bu = '{OUTLET_BU}' THEN 'Outlet' WHEN c.bu LIKE '%_ECOM' THEN 'E-com' WHEN c.bu LIKE '%_WSL' THEN 'Wholesale' ELSE 'Stores' END bu_type,
+       a.launch_date, a.launch_season, a.is_carry_over, a.is_core, a.next_season_intro,
+       ROUND(datediff(DATE'{AS_OF}', a.launch_date) / 7.0, 1) weeks_live,
+       c.sold_life, c.stock_now, c.in_transit_now, ROUND(c.wh_share_now, 1) wh_share_now, c.wh_share_basis, ROUND(c.on_hand_now, 1) on_hand_now,
+       c.outlet_in_life, ROUND(c.base_units, 1) base_units,
+       CASE WHEN c.base_units >= 1 AND c.sold_life >= 0 THEN ROUND(c.sold_life / c.base_units, 4) END life_sell_through,
+       c.net_sales_life_aed, c.margin_life_aed,
+       e.Received_Sell_Through email_received_sell_through, e.Net_Sold_Qty email_sold, e.OBR_Delivered_Qty email_delivered, e.Opening_SOH_Qty email_opening,
+       (SELECT stock_date FROM sd) stock_date, DATE'{AS_OF}' as_of_date, current_timestamp() built_at
+FROM c JOIN a ON a.generic_article = c.generic_article LEFT JOIN reg r ON r.region = c.region
+LEFT JOIN {STT} e ON e.Article_Code = c.generic_article AND e.Sell_Through_BU = c.bu AND e.Sell_Through_Region = c.region
+WHERE c.sold_life <> 0 OR c.on_hand_now > 0 OR c.outlet_in_life > 0""")
+
+
 def build_store():
     """Where each article's stock sits against where it sells (store level)."""
     q(f"""CREATE OR REPLACE TABLE {S}.plc_article_store AS
@@ -186,7 +258,8 @@ FROM d""")
 
 if __name__ == "__main__":
     steps = sys.argv[1:] or ["country"]
-    if steps == ["all"]: steps = ["country", "store", "decision"]
+    if steps == ["all"]: steps = ["country", "store", "decision", "life"]
     if "country" in steps: build_country(); print("plc_article_country built, as of", AS_OF)
     if "store" in steps: build_store(); print("plc_article_store built")
     if "decision" in steps: build_decision(); print("plc_article_decision built")
+    if "life" in steps: build_life_st(); print("plc_life_sell_through built")

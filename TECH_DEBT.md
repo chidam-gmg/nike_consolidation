@@ -406,20 +406,25 @@ share is biased low. Structural finding (thin country DCs, UAE=85% of DC stock) 
 - **To confirm with business.** Article number format differs between TRASIX and SAP (SAP adds a 2-letter brand
   prefix; team and licensed articles carry suffixes) — the article master field removes the need to match on it.
 
-## TD-18 · Sell-through per season for carry-over articles — GAP (2026-12-17)
+## TD-18 · Sell-through per life, by BU — BUILT 18 Dec, open points (2026-12-17)
 
-- **The gap.** A carry-over now gets a new life each season (A-18), but the sell-through we read for it is not per
-  season. The sell-through tables (`bu_region_level_sell_through_v1`, `Store_level_Sell_Through_v1`) appear to run
-  from the article's original season: Everyday crew 3-pack NKDX5089-100 (Spring 2025, now SPCF 2026) reads 17% =
-  1,294 sold of 7,541 delivered over its whole history, with opening stock 0. So a carry-over starts each new life
-  with earlier seasons' sales and deliveries already in its sell-through.
-- **What a season's life needs.** Units sold since the launch date ÷ (stock on hand at the launch date + units
-  received since). Old stock carried into the season is opening stock and counts towards the 65% target.
-- **Who builds it — open.** Standing rule: sell-through is read from the sell-through pipeline, not recalculated here.
-  Preferred: that pipeline adds a per-season reading (window starting at the launch date, with opening stock). Fallback:
-  calculate it here for carry-overs only.
-- **Until then.** The scorecard judges carry-overs on the whole-history reading; `is_carry_over` in
-  `plc_article_country` marks them. Size on 17 Dec: 10,447 carry-over style-colours, 393K store units (non-core);
-  6,435 of them had stock in stores before their current season's intro date.
-- **Related.** The app's "Past its life, still full price" figure still counts stock held for a next season
-  (15K units on 17 Dec); take it out when the page is next touched.
+- **Was the gap.** The sell-through e-mail reads every article from 6 Mar 2024: units sold since then ÷ (stock on hand on
+  6 Mar 2024 + order-book units delivered since). Old and new stock together, no season window. Traced in the live
+  notebook `0_Final_Mailer for Sell Through` (workspace profile `gmg-ws2`); it was never changed to new stock only.
+- **Built 18 Dec.** `plc_life_sell_through` (rulebook A-19), a separate table built by the scorecard job: sold in the
+  life ÷ (sold + on hand now + sent to the outlet), per style-colour × BU × country. The e-mail's job and tables are
+  read only. Loader: `build_life_st()` in `pipeline/dev/plc_build.py` and notebook 20.
+- **Open: use it.** The scorecard's status and decisions still read the e-mail's number. Switching them is the next
+  step of the life-cycle work (reference sales curve, margin test, decision points).
+- **Open: e-com BUs.** NIKE_ECOM and SSS_ECOM sell stock that sits with other BUs, so their own reading is near 100%.
+  Option: read Nike stores and Nike e-com as one BU.
+- **Open: outlet attribution.** Every unit of a Nike article that entered the outlet's stores is charged to the Nike
+  stores BU. Right for today (Nike BU only); needs the source BU once other BUs are steered.
+- **Open: warehouse shares.** A BU's share of DC stock comes from the monthly split (`Final_Share`), which is uneven for
+  some articles (e.g. all DC stock of NKDR9752-010 in the UAE is given to Nike e-com). 1% of DC stock has no share at all
+  and is spread by sales and stock.
+- **Open: feed quality.** The inventory feed behind the sell-through tables carries negative stock (Al Khuwair 3213:
+  −4,499 units net against 18,281 in the engine). Negative sites count as 0 here; the feed needs fixing at source.
+- **Open: Egypt margin.** Cost in these tables looks unconverted for Egypt (2,138 a unit against a price of 370), so
+  `margin_life_aed` is not usable for Egypt.
+- **For the buy review (later).** New stock only, old sells first: (life sales − leftover) ÷ new deliveries.
