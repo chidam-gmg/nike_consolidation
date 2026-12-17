@@ -102,7 +102,7 @@ excess AS (
   FROM {FQ}.store_capacity_util u
   LEFT JOIN fdiv fd ON fd.store_id = u.store_id AND fd.division = u.division
   LEFT JOIN agep ap ON ap.store_id = u.store_id AND ap.division = u.division
-  WHERE u.capacity_units > 0),
+  WHERE u.capacity_units > 0 AND u.capacity_band <> 'EXEMPT'),   -- stores exempt from the capacity limit (01b)
 cap_sty AS (   -- non-core styles not already pulled by age, worst sell-through first; a selling style keeps KEEP units
   SELECT a.store_id, a.division, a.generic_article, MIN(COALESCE(a.st_store, 0)) AS st, MAX(a.age_months) AS age,
          MAX(a.st_class) AS st_class, SUM(a.units_left) AS units,

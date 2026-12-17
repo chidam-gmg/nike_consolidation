@@ -96,17 +96,24 @@ detail = cap[["Code", "Loc Name", "Store Concept", "Region", "Division", "Catego
               "Option Count", "Total Quantity", "Shop Floor Quantity", "Back Store Quantity"]].copy()
 detail.columns = ["store_code", "store_name", "concept", "region", "division", "category", "sub_category", "ah1",
                   "options", "units", "floor_units", "back_units"]
-load("cfg_store_capacity_detail", detail,
-     "store_code STRING, store_name STRING, concept STRING, region STRING, division STRING, category STRING, "
-     "sub_category STRING, ah1 STRING, options DOUBLE, units DOUBLE, floor_units DOUBLE, back_units DOUBLE")
+# Capacity is LOCKED since 17 Dec 2026 (NIKE FALL27 Capacity File_v4.xlsx, loaded by load_capacity_v4.py). This script
+# would put the earlier file back, so it leaves both capacity tables alone unless --capacity is passed after the schema.
+RELOAD_CAP = "--capacity" in sys.argv[2:]
+if not RELOAD_CAP:
+    print("capacity tables left as they are (locked 17 Dec; pass --capacity after the schema name to reload the old file)")
+if RELOAD_CAP:
+    load("cfg_store_capacity_detail", detail,
+         "store_code STRING, store_name STRING, concept STRING, region STRING, division STRING, category STRING, "
+         "sub_category STRING, ah1 STRING, options DOUBLE, units DOUBLE, floor_units DOUBLE, back_units DOUBLE")
 
 agg = (detail.groupby(["store_code", "division"], as_index=False)
        .agg(store_name=("store_name", "first"), concept=("concept", "first"), options=("options", "sum"),
             units=("units", "sum"), floor_units=("floor_units", "sum"), back_units=("back_units", "sum")))
 agg["source"] = "Nike Capacity Summary.xlsx"
 agg = agg[["store_code", "store_name", "concept", "division", "options", "units", "floor_units", "back_units", "source"]]
-load("cfg_store_capacity", agg, "store_code STRING, store_name STRING, concept STRING, division STRING, options DOUBLE, "
-     "units DOUBLE, floor_units DOUBLE, back_units DOUBLE, source STRING")
+if RELOAD_CAP:
+    load("cfg_store_capacity", agg, "store_code STRING, store_name STRING, concept STRING, division STRING, options DOUBLE, "
+         "units DOUBLE, floor_units DOUBLE, back_units DOUBLE, source STRING")
 missing = sorted(set(tier["store_code"]) - set(agg["store_code"]))
 print("tier stores with no capacity rows:", missing or "none")
 

@@ -22,6 +22,10 @@ AS_OF = cfg["AS_OF_DATE"]
 br = {r["param_name"]: r["param_value"] for r in spark.table(f"{FQ}.cfg_business_rules").collect()}
 SLOW_WEEKS = int(br["SLOW_SELLER_WEEKS"]); SLOW_ST = float(br["SLOW_SELLER_ST_PCT"]) / 100
 SOFT = float(br["CAPACITY_SOFT_PCT"]); HARD = float(br["CAPACITY_HARD_PCT"])
+ATP_AS_OF = cfg.get("ATP_AS_OF") or AS_OF   # stock snapshot the run used (01), for the SAP pull-out flag below
+CAP_NET_APO = (br.get("CAPACITY_NET_OF_SAP_APO", "Y").strip().upper() == "Y")
+# Stores left out of the capacity limit (R-18, 17 Dec: Beacon). Still measured; band EXEMPT -> no block (03), no capacity pull-out (09).
+CAP_EXEMPT = ", ".join("'" + x.strip() + "'" for x in br.get("CAPACITY_EXEMPT_STORES", "").split(",") if x.strip()) or "''"
 CORE_TAGS = ", ".join("'" + t.strip().upper() + "'" for t in br["CORE_SEASON_TAGS"].split(",") if t.strip())
 ST_TABLE = "project_mang_analytics.dev_test.Store_level_Sell_Through_v1"
 PLC_TABLE = "project_mang_analytics.dev_test.article_sell_through_target"
@@ -155,27 +159,70 @@ FROM c
 display(spark.sql(f"""SELECT age_band, COUNT(*) articles FROM {FQ}.article_age GROUP BY 1 ORDER BY 1"""))
 
 # COMMAND ----------
-# Capacity utilisation per store x division (R-18). Units = sellable stock + in transit. EQUIPMENT counts as ACCESSORIES
-# (the capacity file has three divisions). Band: OK <= 100%, 100-soft, soft-hard, above hard.
+# Capacity utilisation per store x division (R-18), formula of 17 Dec:
+#     units counted = ATP on hand + in transit - stock SAP already marks for pull-out (APO)
+# worked out twice: in units (`units_net` vs the file's Total Quantity -> `util_pct`, `capacity_band`) and in options
+# (`options_net` = style-colours with units counted > 0, vs the file's Option Count -> `util_options_pct`).
+# The band, and so the block in 03, stays on UNITS; the option % is a measure only.
+#   ATP on hand  = `effective_stock` (SL01, snapshot of 01)
+#   in transit   = `store_intransit`, every size, including sizes the store has no ATP row for yet
+#   APO marked   = ATP rows with `apo_recieving_site` <> '#', same snapshot (switch CAPACITY_NET_OF_SAP_APO, default Y)
+# `units_held` keeps its earlier meaning (ATP + in transit on ATP rows, gross) because 09 reads it.
+# EQUIPMENT counts as ACCESSORIES (the capacity file has three divisions). Band: OK <= 100%, 100-soft, soft-hard, above hard.
+# Stores in CAPACITY_EXEMPT_STORES get band EXEMPT whatever their utilisation: measured, never limited.
+APO_QTY = "COALESCE(a.apo_qty, 0)" if CAP_NET_APO else "0"
+NIKE_IT = (f"AND i.article_code IN (SELECT article_code FROM {FQ}.run_nike_articles)"
+           if br.get("NIKE_BRANDS_ONLY", "N").strip().upper() == "Y" else "")
 spark.sql(f"""
 CREATE OR REPLACE TABLE {FQ}.store_capacity_util AS
-WITH div AS (SELECT MATERIAL AS article_code,
+WITH div AS (SELECT MATERIAL AS article_code, MAX(RT_CONFMAT) AS generic_article,
                     CASE WHEN UPPER(TRIM(MAX(`/BIC/ZRWGH2_T`))) = 'EQUIPMENT' THEN 'ACCESSORIES'
                          ELSE UPPER(TRIM(MAX(`/BIC/ZRWGH2_T`))) END AS division
-             FROM {PM} WHERE MATERIAL IN (SELECT article_code FROM {FQ}.effective_stock) GROUP BY MATERIAL),
-u AS (SELECT e.store_id, d.division, SUM(e.effective_stock + COALESCE(e.intransit_qty, 0)) AS units_held,
-             COUNT(DISTINCT CASE WHEN e.effective_stock > 0 THEN e.generic_article END) AS styles_held
-      FROM {FQ}.effective_stock e JOIN div d ON d.article_code = e.article_code GROUP BY 1, 2)
+             FROM {PM} WHERE MATERIAL IN (SELECT article_code FROM {FQ}.effective_stock
+                                          UNION SELECT article_code FROM {FQ}.store_intransit WHERE intransit_qty > 0)
+             GROUP BY MATERIAL),
+apo AS (SELECT a.site_code AS store_id, a.article_code, SUM(a.atp_qty) AS apo_qty   -- already in SAP for pull-out
+        FROM sap_gmg_datalake.bronze.atp_detail a
+        WHERE a.storage_location = 'SL01' AND a.apo_recieving_site <> '#'
+          AND a.c_file_date = (SELECT MAX(c_file_date) FROM sap_gmg_datalake.bronze.atp_detail
+                               WHERE c_file_date <= DATE'{ATP_AS_OF}')
+        GROUP BY a.site_code, a.article_code),
+base AS (SELECT e.store_id, e.article_code, e.generic_article, e.effective_stock AS atp,
+                COALESCE(e.intransit_qty, 0) AS it, 1 AS has_atp_row
+         FROM {FQ}.effective_stock e
+         UNION ALL   -- in transit on a size the store has no ATP row for
+         SELECT i.store_id, i.article_code, CAST(NULL AS STRING), 0, i.intransit_qty, 0
+         FROM {FQ}.store_intransit i
+         LEFT ANTI JOIN {FQ}.effective_stock e ON e.store_id = i.store_id AND e.article_code = i.article_code
+         WHERE i.intransit_qty > 0 {NIKE_IT}),
+art AS (SELECT b.store_id, d.division, COALESCE(b.generic_article, d.generic_article) AS generic_article,
+               b.atp, b.it, b.has_atp_row, LEAST(GREATEST({APO_QTY}, 0), GREATEST(b.atp, 0)) AS apo
+        FROM base b JOIN div d ON d.article_code = b.article_code
+        LEFT JOIN apo a ON a.store_id = b.store_id AND a.article_code = b.article_code),
+sty AS (SELECT store_id, division, generic_article, SUM(atp) AS atp, SUM(it) AS it, SUM(apo) AS apo,
+               SUM(CASE WHEN has_atp_row = 1 THEN atp + it ELSE 0 END) AS held_gross,
+               MAX(CASE WHEN atp > 0 THEN 1 ELSE 0 END) AS has_stock
+        FROM art GROUP BY 1, 2, 3),
+u AS (SELECT store_id, division, SUM(held_gross) AS units_held, SUM(atp) AS atp_units, SUM(it) AS intransit_units,
+             SUM(apo) AS sap_apo_units, SUM(atp + it - apo) AS units_net,
+             COUNT(DISTINCT CASE WHEN has_stock = 1 THEN generic_article END) AS styles_held,
+             COUNT(DISTINCT CASE WHEN atp + it - apo > 0 THEN generic_article END) AS options_net
+      FROM sty GROUP BY 1, 2)
 SELECT t.store_code AS store_id, t.store_name, t.country_iso AS country, t.tier, c.division,
        c.units AS capacity_units, c.options AS capacity_options,
        COALESCE(u.units_held, 0) AS units_held, COALESCE(u.styles_held, 0) AS styles_held,
-       ROUND(100 * COALESCE(u.units_held, 0) / NULLIF(c.units, 0), 1) AS util_pct,
-       CASE WHEN c.units IS NULL OR c.units = 0 THEN 'NO_CAPACITY'
-            WHEN COALESCE(u.units_held, 0) <= c.units THEN 'WITHIN'
-            WHEN COALESCE(u.units_held, 0) <= c.units * {SOFT} / 100 THEN 'OVER_100'
-            WHEN COALESCE(u.units_held, 0) <= c.units * {HARD} / 100 THEN 'OVER_SOFT'
+       ROUND(100 * COALESCE(u.units_net, 0) / NULLIF(c.units, 0), 1) AS util_pct,
+       CASE WHEN t.store_code IN ({CAP_EXEMPT}) THEN 'EXEMPT'
+            WHEN c.units IS NULL OR c.units = 0 THEN 'NO_CAPACITY'
+            WHEN COALESCE(u.units_net, 0) <= c.units THEN 'WITHIN'
+            WHEN COALESCE(u.units_net, 0) <= c.units * {SOFT} / 100 THEN 'OVER_100'
+            WHEN COALESCE(u.units_net, 0) <= c.units * {HARD} / 100 THEN 'OVER_SOFT'
             ELSE 'OVER_HARD' END AS capacity_band,
-       DATE'{AS_OF}' AS as_of_date
+       DATE'{AS_OF}' AS as_of_date,
+       COALESCE(u.atp_units, 0) AS atp_units, COALESCE(u.intransit_units, 0) AS intransit_units,
+       COALESCE(u.sap_apo_units, 0) AS sap_apo_units, COALESCE(u.units_net, 0) AS units_net,
+       COALESCE(u.options_net, 0) AS options_net,
+       ROUND(100 * COALESCE(u.options_net, 0) / NULLIF(c.options, 0), 1) AS util_options_pct
 FROM {FQ}.cfg_store_tier t
 JOIN {FQ}.cfg_store_capacity c ON c.store_code = t.store_code
 LEFT JOIN u ON u.store_id = t.store_code AND u.division = c.division
