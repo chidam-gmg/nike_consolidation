@@ -41,9 +41,14 @@ MOVE_COST = float(_cfg.get("MOVEMENT_COST_PER_UNIT", 5.0))     # AED per unit pe
 
 CTES = f"""
 reg AS (SELECT * FROM VALUES ('UAE','AE'),('KSA','SA'),('QTR','QA'),('KWT','KW'),('OMN','OM'),('BAH','BH'),('EGY','EG') AS t(region, country)),
-pm AS (SELECT MATERIAL AS article_code, MAX(COALESCE(NULLIF(TRIM(RT_CONFMAT), ''), MATERIAL)) AS generic_article,
-              MAX(UPPER(TRIM(`/BIC/ZRWGH2_T`))) AS division FROM {PM} GROUP BY MATERIAL),
-gen AS (SELECT generic_article, MAX(division) division FROM pm GROUP BY 1),
+pm AS (SELECT p.MATERIAL AS article_code, MAX(COALESCE(NULLIF(TRIM(p.RT_CONFMAT), ''), p.MATERIAL)) AS generic_article,
+              MAX(UPPER(TRIM(p.`/BIC/ZRWGH2_T`))) AS division,
+              MAX(UPPER(TRIM(p.CM_CDT3_TXTMD))) AS ah2,                       -- product sub-category (TEES, HOODIES, SANDALS ...), the engine's AH2
+              MAX(UPPER(TRIM(cc.business_category))) AS business_category     -- NSW MENS, RUNNING WOMENS ... (business converter, as in 09b)
+       FROM {PM} p LEFT JOIN {S}.cfg_category_converter cc
+         ON UPPER(cc.converter_key) = UPPER(CONCAT(COALESCE(p.RF_BNDID, ''), COALESCE(p.`/BIC/ZRWGH3_T`, ''), COALESCE(p.`/BIC/ZCHWGH5`, ''), COALESCE(p.`/BIC/ZRWGH2_T`, '')))
+       GROUP BY p.MATERIAL),
+gen AS (SELECT generic_article, MAX(division) division, MAX(ah2) ah2, MAX(business_category) business_category FROM pm GROUP BY 1),
 tier AS (SELECT store_code AS store_id, country_iso AS country, CAST(tier AS INT) tier, store_name FROM {S}.cfg_store_tier),
 plc AS (SELECT Article_Code AS generic_article, MAX(updated_PLC) plc_code, MAX(PLC_Description) plc_desc, MAX(OTB_Target_Percentage) target FROM {PLC} GROUP BY 1)
 """
@@ -152,7 +157,8 @@ sal AS (SELECT t.country, p.generic_article, CAST(FLOOR(datediff(DATE'{AS_OF}', 
 rate AS (SELECT country, generic_article, SUM(CASE WHEN k < 4 THEN u ELSE 0 END) sold_4wk, SUM(u) sold_13wk, SUM(POW({DECAY}, k) * u) wu FROM sal GROUP BY 1, 2),
 uni AS (SELECT country, generic_article FROM stk WHERE store_stock + fol_stock > 0
         UNION SELECT d.country, d.generic_article FROM dc d JOIN st ON st.country = d.country AND st.generic_article = d.generic_article WHERE d.dc_stock > 0),
-b AS (SELECT u.country, u.generic_article, st.product_title, g.division, st.gender, st.category, COALESCE(st.season, aa.season) season,
+b AS (SELECT u.country, u.generic_article, st.product_title, g.division, COALESCE(g.business_category, 'NOT MAPPED') business_category, COALESCE(g.ah2, 'NOT MAPPED') ah2,
+        st.gender, st.category, COALESCE(st.season, aa.season) season,
         COALESCE(p.plc_desc, '3 MONTHS (assumed)') plc_desc,
         CASE p.plc_code WHEN '0001' THEN 13 WHEN '0002' THEN 26 WHEN '0004' THEN 39 WHEN '0005' THEN 52 WHEN '0006' THEN 78 WHEN '0003' THEN NULL ELSE {DEFAULT_LIFE_WEEKS} END life_weeks,
         CASE WHEN p.plc_code = '0003' THEN 1 ELSE 0 END long_life,
@@ -287,6 +293,20 @@ SELECT r.country, c.region, c.generic_article, c.bu,
 FROM c JOIN a ON a.generic_article = c.generic_article LEFT JOIN reg r ON r.region = c.region
 LEFT JOIN {STT} e ON e.Article_Code = c.generic_article AND e.Sell_Through_BU = c.bu AND e.Sell_Through_Region = c.region
 WHERE c.sold_life <> 0 OR c.on_hand_now > 0 OR c.outlet_in_life > 0""")
+
+
+def build_weekly():
+    """Weekly sales of each article's current life, for the sell curve on the Sell-through page: units the scored BU sold
+    in each week since the launch date, per article x country. Same source and BU as the life sell-through (A-19)."""
+    q(f"""CREATE OR REPLACE TABLE {S}.plc_article_weekly AS
+WITH reg AS (SELECT * FROM VALUES ('UAE','AE'),('KSA','SA'),('QTR','QA'),('KWT','KW'),('OMN','OM'),('BAH','BH'),('EGY','EG') AS t(region, country)),
+a AS (SELECT country, generic_article, launch_date FROM {S}.plc_article_country
+      WHERE launch_date IS NOT NULL AND launch_date >= date_sub(DATE'{AS_OF}', 420) AND stage IN ('Launch', 'Early life', 'Mid life', 'Late life', 'Life over'))
+SELECT a.country, a.generic_article, CAST(FLOOR(datediff(CAST(x.Date AS DATE), a.launch_date) / 7) AS INT) + 1 week_no,
+       SUM(x.Net_Sold_Qty) units, DATE'{AS_OF}' as_of_date
+FROM {AGG} x JOIN reg r ON r.region = x.Sell_Through_Region JOIN a ON a.generic_article = x.Article_Code AND a.country = r.country
+WHERE x.Sell_Through_BU = '{SCORE_BU}' AND x.Net_Sold_Qty <> 0 AND x.Date >= CAST(a.launch_date AS STRING) AND x.Date <= '{AS_OF}'
+GROUP BY 1, 2, 3""")
 
 
 def build_store():
@@ -446,5 +466,5 @@ SELECT *,
 FROM dp""")
 
 # COMMAND ----------
-build_life_st(); build_curve(); build_outlet(); build_country(); build_store(); build_decision()   # life, curve and outlet value first: the later builds read them
+build_life_st(); build_curve(); build_outlet(); build_country(); build_store(); build_decision(); build_weekly()   # life, curve and outlet value first: the later builds read them
 print('plc tables built, as of', AS_OF)
