@@ -445,5 +445,9 @@ The margin test (rulebook A-21) is live in the scorecard. Open points, in the or
 - **Outlet value by country.** Outside the UAE the outlet's share of list price is measured on fewer articles; Bahrain and
   Oman read low (15–29%). Egypt's list prices should be checked (full-price stores net 48–63% of list there).
 - **Time.** A unit sold in week 3 and one sold in week 12 count the same; no holding cost or space value.
-- **Decision points.** When in the life each lever is allowed (moves until which week, markdown from which week) is
-  still the earlier logic; the margin test will set the cut-off per article once that step is built.
+- **Decision points (built 18 Dec, rulebook A-22).** The windows use our own starting values (first read week 3,
+  markdown from week 4, moves need 1 + 2 weeks, a new store 2 + 4). To confirm with business, and to replace the lead
+  times with logistics lead time by route (cross-border lines need longer).
+- **Markdown timing by depth.** The page says when a markdown is the only lever left, not how deep or how early it
+  should be; that needs price response (first point above).
+- **Consolidating broken sizes late in life** is left to the engine's own consolidation; the scorecard does not flag it.

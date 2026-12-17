@@ -21,8 +21,9 @@ NUM = ["weeks_live", "life_weeks", "weeks_left", "target", "st_now", "target_to_
        "from_store_units", "expand_units", "surplus_units", "short_units", "idle_stores", "short_stores", "fp_stores", "carry_stores",
        "fp_stores_country", "eng_dc_qty", "eng_move_qty", "eng_pullout_qty", "markdown_flag", "stores_with_stock",
        "list_price_u", "price_u", "outlet_price_u", "uplift_u", "leftover_units", "margin_at_stake_aed", "margin_recoverable_aed",
-       "md_max_discount", "md_units"]
+       "md_max_discount", "md_units", "pace_index", "pace_needed"]
 COLS = ("country, generic_article, product_title, division, season, plc_desc, stage, status, decision, st_source, launch_date, as_of_date, "
+        "next_point, next_point_date, lever_move, lever_expand, lever_markdown, "
         + ", ".join(NUM))
 
 
@@ -80,12 +81,35 @@ def _stores(country: str, article: str) -> pd.DataFrame:
     return df
 
 
+def _next(r: pd.Series) -> str:
+    """The next dated decision point of the article's life, and the levers that are shut."""
+    if r.get("next_point") is None or pd.isna(r.get("next_point")):
+        return ""
+    d = pd.to_datetime(r["next_point_date"], errors="coerce")
+    when = "" if pd.isna(d) else f", {d.day} {d.strftime('%b')}"
+    shut = [name for name, col in (("moving stock", "lever_move"), ("wider placement", "lever_expand"), ("markdown", "lever_markdown"))
+            if isinstance(r.get(col), str) and not r[col].startswith("Open")]
+    tail = f" · not open now: {', '.join(shut)}" if shut else ""
+    return f"Next: {str(r['next_point']).lower()}{when}{tail}"
+
+
 def _why(r: pd.Series) -> str:
     """Two sentences at most: where it is heading, and what moving stock can do."""
     d, gap, fix = r["decision"], float(r["gap_units"] or 0), float(r["fixable_units"] or 0)
     if r["stage"] in IN_LIFE and r["status"] in BEHIND:
         s = (f"At {_n(r['rate_wk'], 1)} a week it ends at {_pct(r['projected_st'])}, {_n(gap)} units short of the "
              f"{_pct(r['target'])} target.")
+        need = r["pace_needed"]
+        if pd.notna(need) and float(need) > 1.05:
+            s += (" It would have to sell more than 20 times faster to reach it." if float(need) > 20
+                  else f" It would have to sell {float(need):,.1f} times faster to reach it.")
+        if d.startswith("Mark down now"):
+            md = r["md_max_discount"]
+            s += " Fewer than 3 weeks of its life are left, so stock moved now would not sell in time."
+            if pd.notna(md) and pd.notna(r["outlet_price_u"]) and float(md) > 0:
+                s += (f" A markdown of up to {_pct(md)} still earns more than the outlet, where a unit fetches about"
+                      f" AED {_n(r['outlet_price_u'])}.")
+            return s
         levers = [f"{name} {_n(r[col])}" for name, col in (("from the DC", "from_dc_units"), ("from slow stores", "from_store_units"),
                                                           ("to new stores", "expand_units")) if (r[col] or 0) > 0]
         rec = float(r["margin_recoverable_aed"] or 0) if pd.notna(r["margin_recoverable_aed"]) else 0
@@ -143,6 +167,7 @@ def _card(r: pd.Series, t: dict) -> str:
           <span>{html.escape(r['generic_article'])} · {html.escape(COUNTRY.get(r['country'], r['country']))}</span></div>
         <div class="pl-status" style="background:{t[tone + '_soft'] if tone != 'dim' else t['soft']};color:{t[tone]}">{html.escape(r['status'])}</div></div>
       <div class="pl-stage"><b>{html.escape(r['stage'])}</b> · {when}</div>{bar}
+      <div class="pl-stage">{html.escape(_next(r))}</div>
       <div class="bf-figs pl-3">
         <div class="bf-fig"><div class="l">Sold so far</div><div class="v">{_pct(r['st_now'])}</div><div class="s">{_n(r['sold'])} of {_n(r['delivered'])} available in this life</div></div>
         <div class="bf-fig"><div class="l">Expected by now</div><div class="v">{_pct(r['target_to_date'])}</div><div class="s">target {_pct(r['target'])} at end of life</div></div>

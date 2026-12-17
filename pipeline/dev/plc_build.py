@@ -22,6 +22,12 @@ CURVE_MIN_UNITS, CURVE_MIN_ARTICLES = 30, 100   # reference curve: articles with
 OUTLET_MIN_UNITS, OUTLET_MIN_ARTICLES = 5, 30   # an article's own outlet price needs this many units; a division ratio this many articles
 OUTLET_DEFAULT_RATIO = 0.35                     # outlet price as a share of the full-price store price when nothing else is known
 OUTLET_LEGS = 2                                 # a unit reaches the outlet through the DC: two movements
+# Decision points (A-22): when each lever opens and closes in a life. Weeks.
+READ_WEEK = 3            # first read: before it the article is in "Launch" and only DC replenishment runs
+MARKDOWN_FROM_WEEK = 4   # a markdown can be flagged from here
+MOVE_LEAD, MOVE_MIN_SELL = 1, 2       # a moved unit needs a week to arrive and at least two weeks to sell: moves and DC pushes close with under 3 weeks left
+EXPAND_LEAD, EXPAND_MIN_SELL = 2, 4   # a new store needs two weeks to be set up and four to sell: wider placement closes with under 6 weeks left
+OPEN_WEEKS = 8           # planning horizon for stock sent to a store; also used when the article is listed again next season (its life rolls on)
 DEFAULT_LIFE_WEEKS, DEFAULT_TARGET, DECAY = 13, 0.75, 0.85
 EXPAND_HAIRCUT = 0.5      # a store new to an article is assumed to sell it at half the pace of the stores that carry it (assumption)                    # business 16 Dec: missing life = 3 months, 75%
 
@@ -284,7 +290,9 @@ def build_store():
     """Where each article's stock sits against where it sells (store level)."""
     q(f"""CREATE OR REPLACE TABLE {S}.plc_article_store AS
 WITH {CTES},
-a AS (SELECT country, generic_article, stage, status, life_weeks, weeks_live, weeks_left FROM {S}.plc_article_country),
+a AS (SELECT country, generic_article, stage, status, life_weeks, weeks_live, weeks_left,
+             CASE WHEN next_season_intro IS NOT NULL THEN {OPEN_WEEKS} ELSE COALESCE(weeks_left, 0) END wl   -- listed again next season: the life rolls on
+      FROM {S}.plc_article_country),
 stk AS (SELECT e.store_id, e.generic_article, SUM(e.effective_stock) stock, SUM(CASE WHEN e.effective_stock > 0 THEN 1 ELSE 0 END) sizes_in_stock
         FROM {S}.effective_stock e GROUP BY 1, 2),
 sal AS (SELECT f.site_code AS store_id, p.generic_article, SUM(CASE WHEN f.txn_date > date_sub(DATE'{AS_OF}', 28) THEN f.txn_qty ELSE 0 END) sold_4wk,
@@ -301,11 +309,13 @@ b AS (SELECT t.country, u.store_id, t.store_name, t.tier, u.generic_article, COA
       LEFT JOIN sal s ON s.store_id = u.store_id AND s.generic_article = u.generic_article
       LEFT JOIN ss x ON x.store_id = u.store_id AND x.generic_article = u.generic_article)
 SELECT b.*, a.stage, a.status, a.weeks_left, LEAST(COALESCE(a.weeks_left, 0), 8) horizon_weeks,
+  -- weeks a unit sent to this store today still has to sell (A-22): nothing is sent with under MOVE_LEAD + MOVE_MIN_SELL weeks left
+  CASE WHEN a.wl - {MOVE_LEAD} < {MOVE_MIN_SELL} THEN 0 ELSE LEAST(a.wl - {MOVE_LEAD}, {OPEN_WEEKS}) END recv_weeks,
   b.rate_wk * LEAST(COALESCE(a.weeks_left, 0), 8) expect_sell,
   -- surplus: stock this store will not sell in the rest of the article's life at its own rate (not counted in the first 3 weeks in the store)
   CASE WHEN b.tier IN (1, 2) AND COALESCE(b.weeks_in_store, 99) >= 3 THEN GREATEST(b.stock - CEIL(b.rate_wk * LEAST(COALESCE(a.weeks_left, 0), 8)), 0) ELSE 0 END surplus,
   -- short: what a full-price store would sell beyond what it holds
-  CASE WHEN b.tier IN (1, 2) THEN GREATEST(FLOOR(b.rate_wk * LEAST(COALESCE(a.weeks_left, 0), 8) - b.stock), 0) ELSE 0 END short,
+  CASE WHEN b.tier IN (1, 2) THEN GREATEST(FLOOR(b.rate_wk * CASE WHEN a.wl - {MOVE_LEAD} < {MOVE_MIN_SELL} THEN 0 ELSE LEAST(a.wl - {MOVE_LEAD}, {OPEN_WEEKS}) END - b.stock), 0) ELSE 0 END short,
   DATE'{AS_OF}' as_of_date
 FROM b JOIN a ON a.country = b.country AND a.generic_article = b.generic_article""")
 
@@ -322,7 +332,7 @@ WITH s AS (SELECT country, generic_article, SUM(surplus) surplus_units, SUM(shor
            FROM {S}.plc_article_store GROUP BY 1, 2),
 si AS (SELECT country, store_id, SUM(sold_13wk) / AVG(SUM(sold_13wk)) OVER (PARTITION BY country) idx FROM {S}.plc_article_store WHERE tier IN (1, 2) GROUP BY 1, 2),
 ci AS (SELECT country, SUM(idx) idx_all, COUNT(*) fp_stores_country FROM si GROUP BY 1),
-ex AS (SELECT t.country, t.generic_article, SUM(t.rate_wk) rate_carry, SUM(i.idx) idx_carry, COUNT(*) carry_stores, MAX(t.horizon_weeks) horizon_weeks
+ex AS (SELECT t.country, t.generic_article, SUM(t.rate_wk) rate_carry, SUM(i.idx) idx_carry, COUNT(*) carry_stores
        FROM {S}.plc_article_store t JOIN si i ON i.country = t.country AND i.store_id = t.store_id WHERE t.tier IN (1, 2) AND (t.stock > 0 OR t.sold_4wk > 0) GROUP BY 1, 2),
 rep AS (SELECT country, parent_article generic_article, SUM(recommended_qty) eng_dc_qty FROM {S}.replen_recommendations_history WHERE run_id = '{run}' GROUP BY 1, 2),
 ibt AS (SELECT country, parent_article generic_article, SUM(recommended_qty) eng_move_qty FROM {S}.recommendations_history WHERE run_id = '{run}' GROUP BY 1, 2),
@@ -356,7 +366,12 @@ b AS (SELECT a.*, COALESCE(s.surplus_units, 0) surplus_units, COALESCE(s.short_u
         mg.price_u - a.unit_cost_aed fp_margin_u, mg.outlet_price_u - a.unit_cost_aed - {OUTLET_LEGS} * {MOVE_COST} outlet_margin_u,
         mg.price_u - mg.outlet_price_u + {OUTLET_LEGS} * {MOVE_COST} uplift_u,       -- a full-price sale against the same unit ending at the outlet
         GREATEST(a.available - LEAST(a.proj_units, a.available), 0) leftover_units,     -- what the BU is expected to still hold when the life ends
-        COALESCE({EXPAND_HAIRCUT} * ex.rate_carry / NULLIF(ex.idx_carry, 0) * GREATEST(ci.idx_all - ex.idx_carry, 0) * ex.horizon_weeks, 0) expand_potential
+        -- weeks a newly opened store still has to sell this article (A-22); 0 = too late to widen placement, or too early (before the first read)
+        CASE WHEN a.weeks_live < {READ_WEEK} THEN 0
+             WHEN CASE WHEN a.next_season_intro IS NOT NULL THEN {OPEN_WEEKS} ELSE COALESCE(a.weeks_left, 0) END - {EXPAND_LEAD} < {EXPAND_MIN_SELL} THEN 0
+             ELSE LEAST(CASE WHEN a.next_season_intro IS NOT NULL THEN {OPEN_WEEKS} ELSE a.weeks_left END - {EXPAND_LEAD}, {OPEN_WEEKS}) END expand_weeks,
+        CASE WHEN CASE WHEN a.next_season_intro IS NOT NULL THEN {OPEN_WEEKS} ELSE COALESCE(a.weeks_left, 0) END - {MOVE_LEAD} < {MOVE_MIN_SELL} THEN 0 ELSE 1 END move_open,
+        COALESCE({EXPAND_HAIRCUT} * ex.rate_carry / NULLIF(ex.idx_carry, 0) * GREATEST(ci.idx_all - ex.idx_carry, 0), 0) expand_per_week
       FROM (SELECT * EXCEPT (mdiv) FROM ac) a LEFT JOIN s ON s.country = a.country AND s.generic_article = a.generic_article
       LEFT JOIN ci ON ci.country = a.country LEFT JOIN ex ON ex.country = a.country AND ex.generic_article = a.generic_article
       LEFT JOIN rep r ON r.country = a.country AND r.generic_article = a.generic_article
@@ -364,7 +379,8 @@ b AS (SELECT a.*, COALESCE(s.surplus_units, 0) surplus_units, COALESCE(s.short_u
       LEFT JOIN apo p ON p.country = a.country AND p.generic_article = a.generic_article
       LEFT JOIN mg ON mg.country = a.country AND mg.generic_article = a.generic_article),
 c0 AS (SELECT *, LEAST(short_units, dc_stock) raw_dc_units, LEAST(GREATEST(short_units - dc_stock, 0), surplus_units) raw_store_units FROM b),
-c1 AS (SELECT *, FLOOR(LEAST(expand_potential, GREATEST(surplus_units + dc_stock - raw_dc_units - raw_store_units, 0))) raw_expand_units,
+c1 AS (SELECT *, expand_per_week * expand_weeks expand_potential,
+         FLOOR(LEAST(expand_per_week * expand_weeks, GREATEST(surplus_units + dc_stock - raw_dc_units - raw_store_units, 0))) raw_expand_units,
          uplift_u - {MOVE_COST} net_move_u,                          -- one movement per unit: DC to store, or store to store
          uplift_u - {MOVE_COST} / {EXPAND_HAIRCUT} net_expand_u      -- a new store is sent what it would sell at full pace and is expected to sell half
        FROM c0),
@@ -380,7 +396,35 @@ d AS (SELECT *, leftover_units * uplift_u margin_at_stake_aed,
         -- markdown: a marked-down sale in a full-price store still beats the outlet down to this price
         GREATEST(outlet_price_u - {OUTLET_LEGS} * {MOVE_COST}, 0) md_floor_price_u,
         CASE WHEN price_u > 0 THEN ROUND(GREATEST(1 - GREATEST(outlet_price_u - {OUTLET_LEGS} * {MOVE_COST}, 0) / price_u, 0), 3) END md_max_discount,
-        GREATEST(leftover_units - recover_units, 0) md_units FROM d0)
+        GREATEST(leftover_units - recover_units, 0) md_units,
+        -- decision points (A-22)
+        st_now / NULLIF(target_to_date, 0) pace_index,                                                     -- sold against expected by now
+        CASE WHEN proj_units > 0 THEN GREATEST(target * delivered - sold, 0) / proj_units END pace_needed,   -- times today's pace it must sell at to reach the target
+        date_add(launch_date, CAST(life_weeks * 7 AS INT)) life_end_date,
+        CASE WHEN stage NOT IN ('Launch', 'Early life', 'Mid life', 'Late life') THEN NULL
+             WHEN move_open = 1 THEN 'Open' ELSE 'Closed: under {MOVE_LEAD + MOVE_MIN_SELL} weeks of life left' END lever_move,
+        CASE WHEN stage NOT IN ('Launch', 'Early life', 'Mid life', 'Late life') THEN NULL
+             WHEN weeks_live < {READ_WEEK} THEN 'Opens at week {READ_WEEK}, after the first read'
+             WHEN expand_weeks > 0 THEN 'Open' ELSE 'Closed: under {EXPAND_LEAD + EXPAND_MIN_SELL} weeks of life left' END lever_expand,
+        CASE WHEN stage NOT IN ('Launch', 'Early life', 'Mid life', 'Late life') THEN NULL
+             WHEN weeks_live < {MARKDOWN_FROM_WEEK} THEN 'Opens at week {MARKDOWN_FROM_WEEK}' ELSE 'Open' END lever_markdown
+      FROM d0),
+dp AS (SELECT *,
+        CASE WHEN stage NOT IN ('Launch', 'Early life', 'Mid life', 'Late life') OR launch_date IS NULL THEN NULL
+             WHEN weeks_live < {READ_WEEK} THEN 'First read'
+             WHEN weeks_live < {MARKDOWN_FROM_WEEK} THEN 'Markdown can be flagged'
+             WHEN next_season_intro IS NOT NULL THEN 'Next season starts'
+             WHEN weeks_left >= {EXPAND_LEAD + EXPAND_MIN_SELL} THEN 'Last day to widen placement'
+             WHEN weeks_left >= {MOVE_LEAD + MOVE_MIN_SELL} THEN 'Last day to move stock'
+             ELSE 'Life ends' END next_point,
+        CASE WHEN stage NOT IN ('Launch', 'Early life', 'Mid life', 'Late life') OR launch_date IS NULL THEN NULL
+             WHEN weeks_live < {READ_WEEK} THEN date_add(launch_date, {READ_WEEK * 7})
+             WHEN weeks_live < {MARKDOWN_FROM_WEEK} THEN date_add(launch_date, {MARKDOWN_FROM_WEEK * 7})
+             WHEN next_season_intro IS NOT NULL THEN next_season_intro
+             WHEN weeks_left >= {EXPAND_LEAD + EXPAND_MIN_SELL} THEN date_sub(life_end_date, {(EXPAND_LEAD + EXPAND_MIN_SELL) * 7})
+             WHEN weeks_left >= {MOVE_LEAD + MOVE_MIN_SELL} THEN date_sub(life_end_date, {(MOVE_LEAD + MOVE_MIN_SELL) * 7})
+             ELSE life_end_date END next_point_date
+      FROM d)
 SELECT *,
   CASE WHEN status = 'Core or long life' THEN 'Replenish as a core line'
        WHEN status = 'Not launched' THEN CASE WHEN dc_stock > 0 THEN 'Allocate to stores' ELSE 'Nothing to steer' END
@@ -390,12 +434,13 @@ SELECT *,
        WHEN stage = 'Launch' THEN CASE WHEN from_dc_units > 0 THEN 'Keep replenishing from the DC' ELSE 'Hold: first 3 weeks' END
        WHEN status IN ('Target met', 'On pace') THEN CASE WHEN from_dc_units > 0 THEN 'Keep replenishing from the DC' WHEN from_store_units > 0 THEN 'Top up selling stores from slow stores' ELSE 'On track, no action' END
        WHEN uplift_u <= 0 THEN 'Send to factory stores now: full price no longer beats the outlet'
+       WHEN move_open = 0 AND status IN ('Behind', 'Slightly behind') THEN 'Mark down now: too late for moving stock to help'
        WHEN gap_units > 0 AND fixable_units >= 0.5 * gap_units THEN CASE WHEN COALESCE(gain_expand_aed, expand_units) > COALESCE(gain_dc_aed + gain_store_aed, from_dc_units + from_store_units) THEN 'Widen distribution to more stores' WHEN COALESCE(gain_dc_aed, from_dc_units) >= COALESCE(gain_store_aed, from_store_units) THEN 'Push DC stock to selling stores' ELSE 'Move from slow stores to selling stores' END
        WHEN fixable_units > 0 THEN 'Move what sells, and flag for markdown'
        ELSE 'Flag for markdown: moving stock will not close the gap' END decision,
-  CASE WHEN stage NOT IN ('Life over', 'Launch') AND status IN ('Behind', 'Slightly behind') AND fixable_units < 0.5 * gap_units AND weeks_live >= 4 THEN 1 ELSE 0 END markdown_flag,
+  CASE WHEN stage NOT IN ('Life over', 'Launch') AND status IN ('Behind', 'Slightly behind') AND fixable_units < 0.5 * gap_units AND weeks_live >= {MARKDOWN_FROM_WEEK} THEN 1 ELSE 0 END markdown_flag,
   '{run}' engine_run_id
-FROM d""")
+FROM dp""")
 
 
 if __name__ == "__main__":
